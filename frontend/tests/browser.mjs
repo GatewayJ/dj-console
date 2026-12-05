@@ -22,6 +22,16 @@ try {
     page.getByRole("heading", { name: label, exact: true }).waitFor();
   const tab = (label) => click(label, page.locator(".tabs"));
   await page.goto(origin);
+  const loginPassword = page.getByLabel("密码", { exact: true });
+  assert.equal(await loginPassword.getAttribute("type"), "password");
+  assert.equal(
+    await loginPassword.getAttribute("autocomplete"),
+    "current-password",
+  );
+  await click("显示密码");
+  assert.equal(await loginPassword.getAttribute("type"), "text");
+  await click("隐藏密码");
+  assert.equal(await loginPassword.getAttribute("type"), "password");
   await page.locator('#login [name="Name"]').fill(username);
   await page.locator('#login [name="Password"]').fill(password);
   await click("登录");
@@ -120,6 +130,44 @@ try {
     String(report.Dirs),
   ]);
   await click("关闭", dialog);
+  async function submitOperation(label, fields = {}) {
+    await click(label);
+    for (const [key, value] of Object.entries(fields))
+      await dialog.locator('[name="' + key + '"]').fill(value);
+    await click("提交任务", dialog);
+    await dialog.waitFor({ state: "hidden" });
+  }
+  await tab("卷变更");
+  assert.ok(await button("读取变更日志").isDisabled());
+  await submitOperation("启用变更日志", { Confirm: volume });
+  await button("关闭变更日志").waitFor();
+  await submitOperation("关闭变更日志", { Confirm: volume });
+  await button("启用变更日志").waitFor();
+  assert.ok(await button("读取变更日志").isDisabled());
+
+  await tab("维护");
+  const card = (title) =>
+    page
+      .locator(".tool")
+      .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+  await submitOperation("启用 POSIX ACL", { Confirm: volume });
+  await card("POSIX ACL").getByText("已启用", { exact: true }).waitFor();
+  assert.equal(await card("POSIX ACL").getByRole("button").count(), 0);
+  await submitOperation("关闭回收站", { Confirm: volume });
+  await card("回收站").getByText("已关闭", { exact: true }).waitFor();
+  await submitOperation("启用回收站", { TrashDays: "3" });
+  await card("回收站").getByText("已启用 · 保留 3 天").waitFor();
+  await submitOperation("检查文件一致性");
+  const check = card("检查文件一致性");
+  await check.getByText("完成", { exact: true }).waitFor();
+  assert.match(await check.locator("small").innerText(), /最近执行.*\d{4}/);
+  await tab("配额");
+  await submitOperation("启用用户及用户组配额统计", { Confirm: volume });
+  await submitOperation("关闭用户及用户组配额统计", { Confirm: volume });
+  await button("启用用户及用户组配额统计").waitFor();
+  console.log(
+    "PASS browser feature toggles, irreversible ACL and last maintenance result",
+  );
   for (const [label, title] of [
     ["配额", "目录配额"],
     ["挂载客户端", "活跃挂载客户端"],

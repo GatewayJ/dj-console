@@ -627,3 +627,30 @@ a:focus-visible {
 .config-sections dt { font-family: monospace; }
 .config-sections dd { margin: 0; }
 @media (max-width: 560px) { .config-sections { grid-template-columns: 1fr; } }
+
+.status.inactive {
+  background: #e7eceb;
+  color: #425750;
+}
+.tool {
+  min-width: 0;
+}
+.tool .actions {
+  margin-top: 8px;
+}
+.last-run {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+  margin-top: 12px;
+}
+.last-run details {
+  min-width: 0;
+  max-width: 100%;
+}
+.last-run pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12rem;
+  overflow: auto;
+}

@@ -1,9 +1,13 @@
 <script setup>
 import { ref } from "vue";
 defineOptions({ inheritAttrs: false });
-defineProps({ label: String, name: String });
+const props = defineProps({
+  label: String,
+  name: String,
+  initiallyHidden: Boolean,
+});
 const model = defineModel({ type: String, default: "" });
-const visible = ref(true);
+const visible = ref(!props.initiallyHidden);
 </script>
 <template>
   <div>

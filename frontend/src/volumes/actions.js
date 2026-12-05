@@ -138,6 +138,15 @@ export function actionSpec(op, preset, volume, directory) {
       { name: "MinVersion", label: "最低客户端版本", required: false },
       { name: "MaxVersion", label: "最高客户端版本", required: false },
     );
+  if (op === "enable-trash")
+    fields.push({
+      name: "TrashDays",
+      label: "回收站保留天数",
+      type: "number",
+      min: 1,
+      max: 36500,
+      value: 1,
+    });
   if (op === "restore")
     fields.push({
       name: "Hour",
@@ -153,6 +162,9 @@ export function actionSpec(op, preset, volume, directory) {
       "repair",
       "enable-acl",
       "enable-account-quota",
+      "disable-account-quota",
+      "disable-changelog",
+      "disable-trash",
       "enable-changelog",
       "rotate-storage",
       "recover",
@@ -195,7 +207,14 @@ export function actionSpec(op, preset, volume, directory) {
             : op === "verify-backup"
               ? "在独立的临时数据库中导入这份元数据，并检查是否可读取。"
               : "目标文件系统 · " + volume;
-  return { title: ops[op], fields, help };
+  return {
+    title: ops[op],
+    fields,
+    help:
+      op === "disable-trash"
+        ? "关闭后将清空现有回收站，以后删除的文件将直接清除。"
+        : help,
+  };
 }
 
 export function actionPayload(op, preset, data) {
@@ -228,7 +247,7 @@ export function actionPayload(op, preset, data) {
 export function resultTab(op) {
   return ["backup", "recover", "verify-backup"].includes(op)
     ? "backups"
-    : ["changelog", "enable-changelog"].includes(op)
+    : ["changelog", "enable-changelog", "disable-changelog"].includes(op)
       ? "changes"
       : "jobs";
 }

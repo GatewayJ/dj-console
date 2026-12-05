@@ -6,6 +6,10 @@ export const states = {
   interrupted: "已中断",
 };
 export const ops = {
+  "disable-account-quota": "关闭用户及用户组配额统计",
+  "disable-changelog": "关闭变更日志",
+  "enable-trash": "启用回收站",
+  "disable-trash": "关闭回收站",
   "enable-account-quota": "启用用户及用户组配额统计",
   ...Object.fromEntries(
     Object.entries(fileTools).map(([id, [label]]) => [id, label]),

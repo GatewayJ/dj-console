@@ -15,9 +15,7 @@ const page = ref(currentPage()),
   me = ref(null),
   loading = ref(true),
   loginError = ref("");
-const username = ref(""),
-  password = ref(""),
-  draft = ref(null);
+const draft = ref(null);
 const newSelection = () => ({
   volume: "",
   tab: "status",
@@ -29,14 +27,16 @@ function expire() {
   me.value = null;
   selection.value = newSelection();
   draft.value = null;
-  password.value = "";
 }
-async function login() {
+async function login(event) {
   loginError.value = "";
+  const form = new FormData(event.currentTarget);
   try {
-    await api("/api/login", { Name: username.value, Password: password.value });
+    await api("/api/login", {
+      Name: form.get("Name"),
+      Password: form.get("Password"),
+    });
     me.value = await api("/api/me");
-    password.value = "";
   } catch (err) {
     loginError.value = err.message;
   }
@@ -99,18 +99,13 @@ onBeforeUnmount(() => {
       <form id="login" class="form" @submit.prevent="login">
         <label>
           账号
-          <input
-            name="Name"
-            autocomplete="username"
-            v-model="username"
-            required
-          />
+          <input name="Name" autocomplete="username" required />
         </label>
         <SecretField
           label="密码"
           name="Password"
           autocomplete="current-password"
-          v-model="password"
+          initially-hidden
           required
         />
         <div class="error" role="alert">{{ loginError }}</div>

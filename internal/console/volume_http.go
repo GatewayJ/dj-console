@@ -29,6 +29,16 @@ func (s *server) inspect(w http.ResponseWriter, r *http.Request) {
 		req.Path = "/"
 	}
 	switch op {
+	case "features":
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		setting, err := s.runtime.MetadataSetting(ctx, p)
+		if err != nil || setting.Name != p.Name {
+			problem(w, 422, "无法读取当前卷的功能配置")
+			return
+		}
+		respond(w, 200, setting.VolumeFeatures)
+		return
 	case "services":
 		respond(w, 200, s.services.List(p.Name))
 		return
@@ -98,19 +108,31 @@ func (s *server) inspect(w http.ResponseWriter, r *http.Request) {
 func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
 	filter := r.URL.Query().Get("volume")
 	group := r.URL.Query().Get("group")
+	if group == "latest" && filter == "" {
+		problem(w, 400, "请选择文件系统")
+		return
+	}
+	seen := make(map[string]bool)
 	out := []job{}
 	s.mu.Lock()
-	for i := len(s.records.Jobs) - 1; i >= 0 && len(out) < 100; i-- {
+	for i := len(s.records.Jobs) - 1; i >= 0 && (group == "latest" || len(out) < 100); i-- {
 		j := s.records.Jobs[i]
 		if group == "backups" && j.Action != "backup" && j.Action != "recover" && j.Action != "verify-backup" {
 			continue
 		}
-		if group == "changes" && j.Action != "enable-changelog" && j.Action != "changelog" {
+		if group == "changes" && j.Action != "enable-changelog" && j.Action != "disable-changelog" && j.Action != "changelog" {
 			continue
 		}
-		if filter == "" || j.Volume == filter {
-			out = append(out, j)
+		if filter != "" && j.Volume != filter {
+			continue
 		}
+		if group == "latest" {
+			if seen[j.Action] {
+				continue
+			}
+			seen[j.Action] = true
+		}
+		out = append(out, j)
 	}
 	s.mu.Unlock()
 	respond(w, 200, out)

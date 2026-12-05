@@ -265,6 +265,25 @@ def smoke():
             admin.operation(a,"mkdir",Path="/changes")
             observation=admin.operation(a,"changelog",From="1")
             assert "CREATE(1,changes," in observation["Detail"], observation
+            if not os.environ.get("JUICEFS_PREVIOUS_BIN"):
+                features = view("features")
+                assert features["ChangeLog"] and features["EnableACL"] and features["TrashDays"] == 3
+                for action, key, expected, args in (
+                    ("disable-changelog", "ChangeLog", False, {"Confirm":a}),
+                    ("enable-account-quota", "UserGroupQuota", True, {"Confirm":a}),
+                    ("disable-account-quota", "UserGroupQuota", False, {"Confirm":a}),
+                    ("disable-trash", "TrashDays", 0, {"Confirm":a}),
+                    ("enable-trash", "TrashDays", 2, {"TrashDays":2}),
+                ):
+                    admin.operation(a, action, **args)
+                    assert view("features")[key] == expected, action
+                changes = admin.call("jobs?volume="+a+"&group=changes")
+                assert changes[0]["Action"] == "disable-changelog"
+                latest = admin.call("jobs?volume="+a+"&group=latest")
+                assert len(latest) == len({j["Action"] for j in latest})
+                last_check = next(j for j in latest if j["Action"] == "fsck")
+                assert last_check["State"] == "succeeded" and last_check["Created"] > 0
+                print("PASS feature states, reversible switches, and latest maintenance results")
             assert view("history")
             print("PASS real volume, directories, POSIX mode, ACL, quotas, settings, monitoring, checks and backup import")
             proc.terminate()

@@ -205,7 +205,15 @@ func (s *Runner) Observation(ctx context.Context, p filesystem.Profile, args ...
 	return text, nil
 }
 
-type Setting struct{ Name, UUID, Storage, Bucket string }
+type VolumeFeatures struct {
+	EnableACL, ChangeLog, UserGroupQuota bool
+	TrashDays                            int
+}
+
+type Setting struct {
+	Name, UUID, Storage, Bucket string
+	VolumeFeatures
+}
 
 func (s *Runner) MetadataSetting(ctx context.Context, p filesystem.Profile) (Setting, error) {
 	cmd := exec.CommandContext(ctx, s.CLI, "status", p.MetaURL)

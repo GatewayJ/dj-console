@@ -1,8 +1,9 @@
 <script setup>
+import FeatureState from "./FeatureState.vue";
 import DataTable from "../components/DataTable.vue";
 import { ops, states } from "./labels.js";
 import { stamp } from "../format.js";
-defineProps({ data: Array, tab: String });
+defineProps({ data: Array, tab: String, features: Object });
 defineEmits(["action"]);
 const titles = {
   jobs: "最近 100 条操作",
@@ -12,18 +13,34 @@ const titles = {
 const headers = {
   jobs: ["操作", "执行账号", "提交时间", "状态", "结果"],
   backups: ["提交时间", "操作", "状态", "结果"],
-  changes: ["采样时间", "状态", "输出"],
+  changes: ["操作", "执行时间", "状态", "输出"],
 };
 </script>
 <template>
   <section class="panel">
     <h2>{{ titles[tab] }}</h2>
     <div class="actions" v-if="tab === 'changes'">
-      <button class="primary" @click="$emit('action', 'changelog')">
+      <FeatureState :enabled="features?.ChangeLog ?? null" />
+      <button
+        class="primary"
+        :disabled="
+          !features?.ChangeLog || data.some((j) => j.State === 'running')
+        "
+        @click="$emit('action', 'changelog')"
+      >
         {{ ops.changelog }}
       </button>
-      <button @click="$emit('action', 'enable-changelog')">
-        {{ ops["enable-changelog"] }}
+      <button
+        v-if="features"
+        :disabled="data.some((j) => j.State === 'running')"
+        @click="
+          $emit(
+            'action',
+            features.ChangeLog ? 'disable-changelog' : 'enable-changelog',
+          )
+        "
+      >
+        {{ ops[features.ChangeLog ? "disable-changelog" : "enable-changelog"] }}
       </button>
     </div>
     <button
@@ -55,6 +72,7 @@ const headers = {
         </td>
         <td>{{ j.Actor }}</td>
       </template>
+      <td v-if="tab === 'changes'">{{ ops[j.Action] }}</td>
       <td>{{ stamp(j.Created) }}</td>
       <td v-if="tab === 'backups'">{{ ops[j.Action] || j.Action }}</td>
       <td>

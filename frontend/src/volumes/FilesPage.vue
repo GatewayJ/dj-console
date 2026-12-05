@@ -46,7 +46,14 @@ function action(op, preset = {}) {
         volumeURL(volume) + "/actions",
         actionPayload(op, preset, data),
       );
-      update({ tab: resultTab(op) });
+      const tab = selection.value.tab;
+      update({
+        tab:
+          tab === "maintenance" ||
+          (tab === "quotas" && op.endsWith("-account-quota"))
+            ? tab
+            : resultTab(op),
+      });
       refresh();
     },
   };

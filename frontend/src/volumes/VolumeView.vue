@@ -31,15 +31,35 @@ const { data, error, pending, refresh } = useResource(
   async ([name, tab, path, offset], signal) => {
     const root = volumeURL(name);
     const read = (suffix) => api(root + suffix, undefined, signal);
-    if (jobs.includes(tab))
-      return api(
+    const readJobs = (group) =>
+      api(
         "/api/jobs?" +
           new URLSearchParams(
-            tab === "jobs" ? { volume: name } : { volume: name, group: tab },
+            group ? { volume: name, group } : { volume: name },
           ),
         undefined,
         signal,
       );
+    if (["changes", "maintenance", "quotas"].includes(tab)) {
+      const [rows, content] = await Promise.all([
+        readJobs(tab === "changes" ? "changes" : "latest"),
+        tab === "maintenance"
+          ? read("/connection")
+          : tab === "quotas"
+            ? read("/quotas")
+            : null,
+      ]);
+      // Read the volume after the jobs so a completed change is reflected in its controls.
+      let features = null,
+        featureError = "";
+      try {
+        features = await read("/features");
+      } catch (err) {
+        featureError = err.message;
+      }
+      return { rows, features, featureError, content };
+    }
+    if (jobs.includes(tab)) return readJobs(tab === "jobs" ? "" : tab);
     if (tab === "cli") {
       const [catalog, services, connection, volumes] = await Promise.all([
         api("/api/cli", undefined, signal),
@@ -63,15 +83,13 @@ const { data, error, pending, refresh } = useResource(
       {
         sessions: "/status",
         status: "/status",
-        maintenance: "/connection",
-        quotas: "/quotas",
       }[tab],
     );
   },
   (result) =>
-    Array.isArray(result) &&
-    jobs.includes(props.tab) &&
-    result.some((j) => j.State === "running"),
+    (result?.rows ?? (Array.isArray(result) ? result : [])).some(
+      (j) => j.State === "running",
+    ),
 );
 function action(...args) {
   emit("action", ...args);
@@ -81,53 +99,64 @@ function action(...args) {
   <div id="view" :aria-busy="pending || undefined">
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-else-if="pending">正在读取…</p>
-    <StatusPanel v-else-if="tab === 'status'" :data="data" @action="action" />
-    <SessionsPanel
-      v-else-if="tab === 'sessions'"
-      :data="data"
-      :volume="name"
-      @action="action"
-    />
-    <QuotaPanel
-      v-else-if="tab === 'quotas'"
-      :volume="name"
-      @submitted="emit('submitted')"
-      :data="data"
-      @action="action"
-    />
-    <BrowsePanel
-      v-else-if="tab === 'browse'"
-      :data="data"
-      :volume="name"
-      :directory="directory"
-      :offset="offset"
-      @action="action"
-      @refresh="refresh"
-      @submitted="emit('submitted')"
-      @directory="emit('directory', $event)"
-      @paginate="emit('paginate', $event)"
-    />
-    <CLIPanel
-      v-else-if="tab === 'cli'"
-      :key="name"
-      :data="data"
-      :volume="name"
-      @action="action"
-      @navigate="emit('navigate', $event)"
-    />
-    <GuidePanel
-      v-else-if="tab === 'connection'"
-      :data="data"
-      @edit="emit('edit')"
-    />
-    <HistoryPanel v-else-if="tab === 'history'" :data="data" />
-    <MaintenancePanel
-      v-else-if="tab === 'maintenance'"
-      :data="data"
-      :volume="name"
-      @action="action"
-      @directory="emit('directory', $event)"
-    />
-    <JobPanel v-else :data="data" :tab="tab" @action="action" />
+    <p v-if="data?.featureError" class="error" role="alert">
+      {{ data.featureError }}
+    </p>
+    <template v-if="data">
+      <StatusPanel v-if="tab === 'status'" :data="data" @action="action" />
+      <SessionsPanel
+        v-else-if="tab === 'sessions'"
+        :data="data"
+        :volume="name"
+        @action="action"
+      />
+      <QuotaPanel
+        v-else-if="tab === 'quotas'"
+        :volume="name"
+        @submitted="emit('submitted')"
+        :data="data"
+        @action="action"
+      />
+      <BrowsePanel
+        v-else-if="tab === 'browse'"
+        :data="data"
+        :volume="name"
+        :directory="directory"
+        :offset="offset"
+        @action="action"
+        @refresh="refresh"
+        @submitted="emit('submitted')"
+        @directory="emit('directory', $event)"
+        @paginate="emit('paginate', $event)"
+      />
+      <CLIPanel
+        v-else-if="tab === 'cli'"
+        :key="name"
+        :data="data"
+        :volume="name"
+        @action="action"
+        @navigate="emit('navigate', $event)"
+      />
+      <GuidePanel
+        v-else-if="tab === 'connection'"
+        :data="data"
+        @edit="emit('edit')"
+      />
+      <HistoryPanel v-else-if="tab === 'history'" :data="data" />
+      <MaintenancePanel
+        v-else-if="tab === 'maintenance'"
+        :data="data"
+        :volume="name"
+        @action="action"
+        @directory="emit('directory', $event)"
+      />
+      <JobPanel
+        v-else
+        :data="data.rows ?? data"
+        :features="data.features"
+        :tab="tab"
+        @action="action"
+      />
+    </template>
   </div>
 </template>

@@ -27,6 +27,14 @@ func (s *server) manageVolume(ctx context.Context, p filesystem.Profile, id stri
 		return s.runtime.Command(ctx, p, a.Op, "tier", "set", "--tier", strconv.FormatUint(*a.Tier, 10), p.MetaURL, a.Path)
 	case "tier-restore":
 		return s.runtime.Command(ctx, p, a.Op, "tier", "restore", p.MetaURL, a.Path)
+	case "disable-trash":
+		return s.runtime.Command(ctx, p, a.Op, "config", "--yes", "--trash-days", "0", p.MetaURL)
+	case "enable-trash":
+		return s.runtime.Command(ctx, p, a.Op, "config", "--yes", "--trash-days", strconv.FormatUint(*a.TrashDays, 10), p.MetaURL)
+	case "disable-changelog":
+		return s.runtime.Command(ctx, p, a.Op, "config", "--yes", "--changelog=false", p.MetaURL)
+	case "disable-account-quota":
+		return s.runtime.Command(ctx, p, a.Op, "config", "--yes", "--user-group-quota=false", p.MetaURL)
 	case "enable-changelog":
 		return s.runtime.Command(ctx, p, a.Op, "config", "--yes", "--changelog", p.MetaURL)
 	case "changelog":

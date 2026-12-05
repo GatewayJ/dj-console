@@ -1,8 +1,14 @@
 <script setup>
+import FeatureState from "./FeatureState.vue";
+import { ops } from "./labels.js";
 import { ref } from "vue";
 import { api, volumeURL } from "../api.js";
-const props = defineProps({ volume: String });
-const emit = defineEmits(["submitted", "enable"]);
+const props = defineProps({
+  volume: String,
+  features: Object,
+  changing: Boolean,
+});
+const emit = defineEmits(["submitted", "action"]);
 const op = ref("list"),
   scope = ref("UID"),
   id = ref(1000),
@@ -33,7 +39,29 @@ async function submit() {
 <template>
   <section class="panel">
     <h2>用户与用户组配额</h2>
-    <button @click="emit('enable')">启用用户及用户组配额统计</button>
+    <div class="actions">
+      <FeatureState :enabled="features?.UserGroupQuota ?? null" />
+      <button
+        v-if="features"
+        :disabled="changing"
+        @click="
+          emit(
+            'action',
+            features.UserGroupQuota
+              ? 'disable-account-quota'
+              : 'enable-account-quota',
+          )
+        "
+      >
+        {{
+          ops[
+            features.UserGroupQuota
+              ? "disable-account-quota"
+              : "enable-account-quota"
+          ]
+        }}
+      </button>
+    </div>
     <form class="form" @submit.prevent="submit">
       <label>
         配额操作

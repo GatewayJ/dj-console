@@ -86,7 +86,11 @@ func checkAction(a action, p filesystem.Profile) error {
 		if !backupID.MatchString(a.BackupID) {
 			return errors.New("备份编号无效")
 		}
-	case "enable-account-quota", "gc-delete", "compact", "repair", "enable-acl":
+	case "enable-trash":
+		if value(a.TrashDays) < 1 || value(a.TrashDays) > 36500 {
+			return errors.New("回收站保留时间须为 1 至 36500 天")
+		}
+	case "disable-trash", "disable-account-quota", "disable-changelog", "enable-account-quota", "gc-delete", "compact", "repair", "enable-acl":
 		if a.Confirm != p.Name {
 			return errors.New("需要管理员输入完整卷名确认")
 		}

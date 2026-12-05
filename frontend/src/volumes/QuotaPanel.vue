@@ -13,7 +13,7 @@ defineEmits(["action", "submitted"]);
     </button>
     <DataTable
       :headers="['目录', '已用 / 容量上限', '已用 / inode 上限', '操作']"
-      :rows="Object.entries(data || {})"
+      :rows="Object.entries(data.content || {})"
       empty="此卷尚未设置目录配额"
       v-slot="{ row: [path, q] }"
     >
@@ -41,7 +41,9 @@ defineEmits(["action", "submitted"]);
     </DataTable>
   </section>
   <AccountQuota
-    @enable="$emit('action', 'enable-account-quota')"
+    :features="data.features"
+    :changing="data.rows.some((j) => j.State === 'running')"
+    @action="$emit('action', $event)"
     :volume="volume"
     @submitted="$emit('submitted')"
   />

@@ -1,0 +1,149 @@
+<script setup>
+import { computed, ref, watch } from "vue";
+import { api, volumeURL } from "../api.js";
+import { useResource } from "../useResource.js";
+import Modal from "../components/Modal.vue";
+import ActionForm from "../components/ActionForm.vue";
+import VolumeView from "./VolumeView.vue";
+import ConnectionForm from "./ConnectionForm.vue";
+import { actionSpec, actionPayload, resultTab } from "./actions.js";
+import { tabs } from "./labels.js";
+const selection = defineModel("selection");
+const {
+  data: volumes,
+  error,
+  refresh,
+} = useResource(
+  () => "/api/volumes",
+  (url, signal) => api(url, undefined, signal),
+);
+const active = computed(() =>
+  volumes.value?.find((v) => v.Name === selection.value.volume),
+);
+function update(fields) {
+  selection.value = { ...selection.value, ...fields };
+}
+function select(volume, tab = "status") {
+  update({ volume, tab, directory: "/", offset: 0 });
+}
+watch(volumes, (rows) => {
+  if (rows && !active.value) select(rows[0]?.Name || "");
+});
+const modal = ref(""),
+  operation = ref(null);
+const titles = {
+  new: "创建或接入文件系统",
+  format: "初始化共享文件系统",
+  attach: "接入已有文件系统",
+  update: "编辑卷连接",
+};
+function action(op, preset = {}) {
+  const { volume, directory } = selection.value;
+  operation.value = {
+    ...actionSpec(op, preset, volume, directory),
+    async submit(data) {
+      await api(
+        volumeURL(volume) + "/actions",
+        actionPayload(op, preset, data),
+      );
+      update({ tab: resultTab(op) });
+      refresh();
+    },
+  };
+  modal.value = "action";
+}
+function connected(name, tab) {
+  modal.value = "";
+  select(name, tab);
+  refresh();
+}
+</script>
+<template>
+  <div class="head">
+    <h1>文件系统</h1>
+    <div class="actions">
+      <button class="primary" @click="modal = 'new'">创建文件系统</button>
+    </div>
+  </div>
+  <div class="error" role="alert" id="notice">{{ error }}</div>
+  <p v-if="!volumes && !error">正在读取…</p>
+  <div class="shelf" v-if="active">
+    <aside>
+      <h2>可访问的卷 · {{ volumes.length }}</h2>
+      <button
+        v-for="v in volumes"
+        :key="v.Name"
+        class="volume"
+        :class="{ chosen: v.Name === active.Name }"
+        @click="select(v.Name)"
+      >
+        {{ v.Name }}
+        <small>{{ v.Tenant }}</small>
+      </button>
+    </aside>
+    <section>
+      <div class="bar">
+        <div>
+          <h2>{{ active.Name }}</h2>
+          <small>{{ active.Tenant }} · {{ active.Engine }}</small>
+        </div>
+        <button @click="refresh">刷新</button>
+      </div>
+      <nav class="tabs">
+        <button
+          v-for="(label, id) in tabs"
+          :key="id"
+          :class="{ active: selection.tab === id }"
+          @click="update({ tab: id })"
+        >
+          {{ label }}
+        </button>
+      </nav>
+      <VolumeView
+        :name="active.Name"
+        :tab="selection.tab"
+        :directory="selection.directory"
+        :offset="selection.offset"
+        @edit="modal = 'update'"
+        @action="action"
+        @navigate="update({ tab: $event })"
+        @submitted="update({ tab: 'jobs' })"
+        @directory="update({ tab: 'browse', directory: $event, offset: 0 })"
+        @paginate="update({ offset: $event })"
+      />
+    </section>
+  </div>
+  <section v-else-if="volumes" class="panel">
+    <h2>文件系统列表</h2>
+    <p class="empty">当前账号尚无可访问的卷</p>
+  </section>
+  <Modal
+    v-if="modal"
+    :title="modal === 'action' ? operation.title : titles[modal]"
+    @close="modal = ''"
+  >
+    <div class="form" v-if="modal === 'new'">
+      <button @click="modal = 'format'">
+        初始化 PostgreSQL / Redis + S3 卷
+      </button>
+      <button @click="modal = 'attach'">接入已有 JuiceFS 卷</button>
+      <button @click="modal = ''">关闭</button>
+    </div>
+    <ActionForm
+      v-else-if="modal === 'action'"
+      :fields="operation.fields"
+      :help="operation.help"
+      :submit="operation.submit"
+      submit-label="提交任务"
+      @close="modal = ''"
+    />
+    <ConnectionForm
+      v-else
+      :key="modal"
+      :mode="modal"
+      :volume="active"
+      @saved="connected"
+      @close="modal = ''"
+    />
+  </Modal>
+</template>

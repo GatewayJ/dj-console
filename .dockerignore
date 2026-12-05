@@ -1,0 +1,12 @@
+*
+!Dockerfile
+!Makefile
+!main.go
+!go.mod
+!go.sum
+!internal/
+!frontend/
+frontend/node_modules/
+frontend/tests/
+!web/
+web/dist/

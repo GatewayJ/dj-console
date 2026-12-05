@@ -1,0 +1,83 @@
+<script setup>
+import { ref } from "vue";
+import CopyButton from "../components/CopyButton.vue";
+import SecretField from "../components/SecretField.vue";
+defineProps({ data: Object });
+defineEmits(["edit"]);
+const index = ref(0);
+</script>
+<template>
+  <section class="panel">
+    <h2>挂载连接</h2>
+    <button v-if="data.CanEdit" @click="$emit('edit')">编辑连接</button>
+    <table>
+      <thead>
+        <tr>
+          <th>项目</th>
+          <th>当前卷配置</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr
+          v-for="[label, value] in [
+            ['元数据地址（服务器）', data.MetaURL],
+            ['元数据地址（客户端）', data.ClientMetaURL],
+            ['挂载账号', data.Account || '默认账号'],
+          ]"
+          :key="label"
+        >
+          <td>{{ label }}</td>
+          <td>{{ value }}</td>
+        </tr>
+        <tr>
+          <td>挂载密码</td>
+          <td>
+            <div class="guide-password" v-if="data.Password">
+              <SecretField
+                name="guide-password"
+                aria-label="挂载密码"
+                :model-value="data.Password"
+                readonly
+              />
+              <CopyButton label="复制密码" :text="data.Password" />
+            </div>
+            <template v-else>此连接未配置密码</template>
+          </td>
+        </tr>
+        <tr>
+          <td>对象存储（服务器）</td>
+          <td>{{ data.Storage }}</td>
+        </tr>
+        <tr>
+          <td>对象存储（客户端）</td>
+          <td>{{ data.ClientStorage }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+  <section class="panel">
+    <h2>挂载命令</h2>
+    <label class="guide-select">
+      执行位置
+      <select id="guide-target" v-model="index">
+        <option v-for="(t, i) in data.Targets" :key="t.Label" :value="i">
+          {{ t.Label }}
+        </option>
+      </select>
+    </label>
+    <section v-if="data.Targets[index]">
+      <p>{{ data.Targets[index].Help }}</p>
+      <section
+        class="guide-command"
+        v-for="c in data.Targets[index].Commands"
+        :key="c.Title"
+      >
+        <div class="bar">
+          <h3>{{ c.Title }}</h3>
+          <CopyButton label="复制命令" :text="c.Text" />
+        </div>
+        <pre>{{ c.Text }}</pre>
+      </section>
+    </section>
+  </section>
+</template>

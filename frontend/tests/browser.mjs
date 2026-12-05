@@ -1,0 +1,184 @@
+import { cliTools } from "../src/volumes/cliTools.js";
+// The smoke fixture supplies a temporary PostgreSQL database, volume and administrator.
+import { bytes } from "../src/format.js";
+import { chromium } from "playwright";
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+const { origin, username, password, meta, metaPassword, volume } = JSON.parse(
+  readFileSync(0, "utf8"),
+);
+const browser = await chromium.launch({
+  channel: process.env.CHROME_CHANNEL || undefined,
+});
+try {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const button = (label, root = page) =>
+    root.getByRole("button", { name: label, exact: true });
+  const click = (label, root) => button(label, root).click();
+  const dialog = page.getByRole("dialog");
+  const heading = (label) =>
+    page.getByRole("heading", { name: label, exact: true }).waitFor();
+  const tab = (label) => click(label, page.locator(".tabs"));
+  await page.goto(origin);
+  await page.locator('#login [name="Name"]').fill(username);
+  await page.locator('#login [name="Password"]').fill(password);
+  await click("登录");
+  await heading("文件系统");
+  await click("创建文件系统");
+  await click("初始化 PostgreSQL / Redis + S3 卷", dialog);
+  await dialog.getByLabel("JuiceFS 卷名").fill("preview-volume");
+  await page.waitForFunction(() =>
+    Boolean(document.querySelector('[name="MountPassword"]')?.value),
+  );
+  await dialog.locator('[name="AccountMode"]').selectOption("shared");
+  assert.equal(
+    await dialog.getByLabel("META-URL", { exact: true }).inputValue(),
+    meta,
+  );
+  await click("取消", dialog);
+  await click("创建文件系统");
+  await click("接入已有 JuiceFS 卷", dialog);
+  await dialog.locator('[name="Name"]').fill(volume);
+  await dialog.locator('[name="Tenant"]').fill("test-team");
+  await dialog.locator('[name="MetaURL"]').fill(meta);
+  await dialog.locator('[name="Password"]').fill(metaPassword);
+  await click("验证并接入", dialog);
+  await heading("卷配置");
+  await tab("目录");
+  await click("新建目录");
+  await dialog.locator('[name="Path"]').fill("/ui-files");
+  await click("提交任务", dialog);
+  await heading("最近 100 条操作");
+  await page
+    .locator("tr")
+    .filter({ hasText: "新建目录" })
+    .getByText("完成", { exact: true })
+    .waitFor();
+  await tab("目录");
+  await click("ui-files/");
+  await click("上传文件");
+  await dialog.locator("input[type=file]").setInputFiles({
+    name: "hello.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("shared file"),
+  });
+  await click("上传", dialog);
+  await page.getByRole("cell", { name: "hello.txt", exact: true }).waitFor();
+  await click("操作", page.getByRole("row").filter({ hasText: "hello.txt" }));
+  const download = dialog.getByRole("link", { name: "下载文件" });
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    download.click(),
+  ]);
+  assert.equal(file.suggestedFilename(), "hello.txt");
+  assert.equal(readFileSync(await file.path(), "utf8"), "shared file");
+  await click("移动或重命名", dialog);
+  await dialog.locator('[name="Destination"]').fill("/ui-files/renamed.txt");
+  await click("提交任务", dialog);
+  await page
+    .locator("tr")
+    .filter({ hasText: "移动或重命名" })
+    .getByText("完成", { exact: true })
+    .waitFor();
+  await tab("目录");
+  await page.getByRole("cell", { name: "renamed.txt", exact: true }).waitFor();
+  await click("文件工具");
+  await dialog.getByLabel("文件操作").selectOption("info");
+  await dialog.getByLabel("卷内路径").fill("/ui-files/renamed.txt");
+  await click("查询", dialog);
+  await dialog.locator("pre").waitFor();
+  assert.equal(
+    JSON.parse(await dialog.locator("pre").textContent()).Length,
+    11,
+  );
+  await click("关闭", dialog);
+  await tab("CLI 工具");
+  await heading("JuiceFS CLI 工具");
+  const menu = page.getByLabel("命令", { exact: true });
+  await menu.locator("option").first().waitFor({ state: "attached" });
+  const installed = await menu
+    .locator("option")
+    .evaluateAll((options) => options.map((option) => option.value));
+  assert.deepEqual(installed.sort(), Object.keys(cliTools).sort());
+  await page.getByLabel("命令", { exact: true }).selectOption("sync");
+  await page.getByRole("button", { name: "同步目录" }).waitFor();
+  await tab("目录");
+  const [summary] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/summary")),
+    click("目录统计"),
+  ]);
+  const report = await summary.json();
+  assert.ok(report.Files >= 1 && report.Dirs >= 1, "SDK summary");
+  const summaryRow = dialog.locator("tbody tr").first();
+  await summaryRow.waitFor();
+  assert.deepEqual(await summaryRow.locator("td").allTextContents(), [
+    report.Path,
+    bytes(report.Size),
+    String(report.Files),
+    String(report.Dirs),
+  ]);
+  await click("关闭", dialog);
+  for (const [label, title] of [
+    ["配额", "目录配额"],
+    ["挂载客户端", "活跃挂载客户端"],
+    ["备份与恢复", "元数据备份"],
+    ["卷变更", "卷元数据变更"],
+    ["维护", "维护操作"],
+    ["监控记录", "最近 96 次容量采样"],
+    ["连接指南", "挂载连接"],
+  ]) {
+    await tab(label);
+    await heading(title);
+  }
+  await page.locator("#guide-target").selectOption("2");
+  await page.locator(".guide-command pre").waitFor();
+  assert.ok(
+    (await page.locator(".guide-password input").inputValue()) === metaPassword,
+    "guide password",
+  );
+  await page.getByRole("link", { name: "配置文件" }).click();
+  const editor = page.locator("#config-json");
+  const original = await editor.inputValue();
+  await editor.fill(original + "\n");
+  await page.getByRole("link", { name: "元数据 ER 图" }).click();
+  await page.locator(".er-map").waitFor();
+  assert.equal(await page.locator(".er-node").count(), 22);
+  await click("展开全部字段");
+  assert.equal(await page.locator(".svg-field").count(), 94);
+  await page.getByRole("searchbox").fill("payload");
+  await page.locator(".matches button").first().click();
+  await heading("console.catalog");
+  const node = page
+    .locator("svg")
+    .getByRole("button", { name: "jfs_node", exact: true });
+  await node.focus();
+  await page.keyboard.press("Enter");
+  await heading("jfs_node");
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+    "mobile ER layout",
+  );
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole("link", { name: "配置文件" }).click();
+  assert.ok(
+    (await editor.inputValue()) === original + "\n",
+    "retained config draft",
+  );
+  await click("保存并重新加载");
+  await page.getByText("配置已保存并生效。", { exact: true }).waitFor();
+  await click("从磁盘重新加载");
+  await page.getByText("已加载磁盘配置。", { exact: true }).waitFor();
+  await click("退出");
+  await heading("登录控制台");
+  assert.deepEqual(errors, []);
+  console.log(
+    "PASS browser login, preview, attach, file create/upload/download/rename, all volume tabs, config reload, ER search and logout",
+  );
+} finally {
+  await browser.close();
+}

@@ -1,0 +1,15 @@
+name: Verify Console image
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  image:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -j"$(nproc)" image
+      - run: bash tests/container.sh dj-console:local

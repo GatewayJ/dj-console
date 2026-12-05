@@ -1,0 +1,94 @@
+package console
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/url"
+	"slices"
+	"time"
+
+	"juicefs-console/internal/filesystem"
+	"juicefs-console/internal/jfsclient"
+)
+
+func (s *server) connect(ctx context.Context, in externalInput) (string, error) {
+	p, uri, err := s.prepareConnection(in)
+	if err != nil {
+		return "", err
+	}
+	if in.Mode == "attach" {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if _, err = s.runtime.SDK(ctx, p, jfsclient.Request{Operation: "status"}); err != nil {
+			return "", err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.profiles[p.Name].Name != "" {
+		return "", errors.New("该卷由部署配置管理")
+	}
+	prev, exists := s.records.Connections[p.Name]
+	if in.Mode == "update" {
+		if slices.Contains(s.services.Volumes(), p.Name) {
+			return "", errors.New("请先停止该卷的访问服务，再更新连接")
+		}
+		if err := preserveConnection(&p, prev.Profile, uri); err != nil {
+			return "", err
+		}
+	} else if exists && in.Mode == "format" && prev.Profile.BucketClaim != "" {
+		if id, err := s.resumeFormatLocked(&p, prev.Profile, in.PasswordTicket); err != nil || id != "" {
+			return id, err
+		}
+	} else if exists {
+		return "", errors.New("卷名已存在")
+	}
+	if s.busyLocked(p.Name) {
+		return "", errors.New("卷正在执行任务")
+	}
+	endpoint := filesystem.EndpointID(uri)
+	if s.recovering[endpoint] {
+		return "", errors.New("元数据服务正在恢复")
+	}
+	for _, other := range s.profiles {
+		u, _ := url.Parse(other.MetaURL)
+		if filesystem.EndpointID(u) == endpoint {
+			return "", errors.New("该元数据地址已由配置文件管理")
+		}
+	}
+	for name, c := range s.records.Connections {
+		u, _ := url.Parse(c.Profile.MetaURL)
+		if name != p.Name && filesystem.EndpointID(u) == endpoint {
+			return "", errors.New("元数据地址已登记")
+		}
+	}
+	secret, err := json.Marshal(p.Auth)
+	if err != nil {
+		return "", err
+	}
+	next := s.records
+	next.Connections = maps.Clone(next.Connections)
+	next.Connections[p.Name] = savedConnection{p, s.cipher.Seal(nil, nil, secret, []byte(p.Name))}
+	j := s.newJob(p.Name, action{Op: in.Mode})
+	switch in.Mode {
+	case "update":
+		j.Action = "connection-update"
+		j.Detail = "已更新卷连接"
+	case "attach":
+		j.Detail = "已验证卷连接"
+	}
+	if in.Mode != "format" {
+		j.State = "succeeded"
+		j.Finished = j.Created
+	}
+	next.Jobs = append(slices.Clip(next.Jobs), j)
+	if err = s.saveLocked(next); err != nil {
+		return "", err
+	}
+	if in.Mode == "format" {
+		s.runJob(p, j, action{Op: "format"})
+	}
+	return j.ID, nil
+}

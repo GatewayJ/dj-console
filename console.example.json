@@ -1,0 +1,32 @@
+{
+  "admin": {
+    "username": "admin",
+    "password": "<部署时设置的网页登录密码>"
+  },
+  "postgres": {
+    "endpoint": "postgres://postgres.internal:5432?sslmode=verify-full",
+    "client_endpoint": "postgres://postgres.example.com:5432?sslmode=verify-full",
+    "metadata": {
+      "database": "juicefs",
+      "username": "jfs_admin",
+      "password": "<文件系统元数据库密码>"
+    },
+    "console": {
+      "database": "juicefs_console",
+      "username": "jfs_console",
+      "password": "<Console 数据库密码>",
+      "schema": "console_state",
+      "table": "entries",
+      "key_file": "credentials.key"
+    }
+  },
+  "object_storage": [
+    {
+      "name": "主存储",
+      "endpoint": "http://storage.internal:9000",
+      "client_endpoint": "https://storage.example.com",
+      "access_key": "<RustFS Access Key>",
+      "secret_key": "<RustFS Secret Key>"
+    }
+  ]
+}

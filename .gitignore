@@ -1,0 +1,11 @@
+/bin/
+/state/
+/frontend/node_modules/
+/config/
+/console.json
+/credentials.key
+*.pem
+*.key
+.env
+.DS_Store
+__pycache__/

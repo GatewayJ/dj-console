@@ -1,0 +1,870 @@
+{
+  "console": {
+    "id": "console-catalog",
+    "area": "Console 管理数据库",
+    "about": "这张表按 key 保存管理数据。读取一条记录时，Console 按 part 顺序拼接 payload。",
+    "fields": [
+      ["key", "text", "PK", "记录名称。与 part 组成联合主键。"],
+      ["part", "integer", "PK", "从 0 开始的分段序号。"],
+      ["payload", "bytea", "NOT NULL", "本段数据，最大 1 MiB。"]
+    ],
+    "records": [
+      ["records.json", "卷登记、加密的卷连接凭证和操作任务。"],
+      ["history/<卷名>.json", "已用容量、已用 inode 数和挂载会话数的采样。"],
+      ["backups/<任务 ID>.json.gz 或 .bin", "元数据备份文件。"],
+      ["backups/<任务 ID>.zip", "诊断包。"],
+      ["recovery-<摘要>.json", "恢复目标的进度标记，记录备份 ID 和目标桶。"]
+    ]
+  },
+  "tables": [
+    {
+      "id": "setting",
+      "area": "卷与权限",
+      "about": "保存卷级设置。format 记录描述文件系统和对象存储的配置。",
+      "fields": [
+        [
+          "name",
+          "character varying(255)",
+          "PK",
+          "设置名称"
+        ],
+        [
+          "value",
+          "text",
+          "NOT NULL",
+          "设置内容"
+        ]
+      ]
+    },
+    {
+      "id": "counter",
+      "area": "卷与权限",
+      "about": "保存编号分配和卷级用量等计数器。",
+      "fields": [
+        [
+          "name",
+          "character varying(255)",
+          "PK",
+          "计数器名称"
+        ],
+        [
+          "value",
+          "bigint",
+          "NOT NULL",
+          "当前计数值"
+        ]
+      ]
+    },
+    {
+      "id": "acl",
+      "area": "卷与权限",
+      "about": "可复用的 POSIX ACL 规则。一个规则可以被多个 inode 引用。",
+      "fields": [
+        [
+          "id",
+          "integer",
+          "PK",
+          "规则编号"
+        ],
+        [
+          "owner",
+          "integer",
+          "NULL",
+          "所有者权限"
+        ],
+        [
+          "group",
+          "integer",
+          "NULL",
+          "所属组权限"
+        ],
+        [
+          "mask",
+          "integer",
+          "NULL",
+          "权限掩码"
+        ],
+        [
+          "other",
+          "integer",
+          "NULL",
+          "其他用户权限"
+        ],
+        [
+          "named_users",
+          "bytea",
+          "NULL",
+          "按用户指定的权限列表"
+        ],
+        [
+          "named_groups",
+          "bytea",
+          "NULL",
+          "按组指定的权限列表"
+        ]
+      ]
+    },
+    {
+      "id": "delegation_token",
+      "area": "卷与权限",
+      "about": "保存委托令牌的记录。",
+      "fields": [
+        [
+          "id",
+          "integer",
+          "PK",
+          "令牌记录编号"
+        ],
+        [
+          "token",
+          "bytea",
+          "NULL",
+          "编码后的令牌数据"
+        ]
+      ]
+    },
+    {
+      "id": "user_group_quota",
+      "area": "卷与权限",
+      "about": "按用户或组统计容量和 inode 配额。",
+      "fields": [
+        [
+          "qtype",
+          "integer",
+          "PK",
+          "配额类型，1 为用户，2 为组"
+        ],
+        [
+          "qkey",
+          "bigint",
+          "PK",
+          "对应的 UID 或 GID"
+        ],
+        [
+          "max_space",
+          "bigint",
+          "NOT NULL",
+          "空间上限"
+        ],
+        [
+          "max_inodes",
+          "bigint",
+          "NOT NULL",
+          "inode 数量上限"
+        ],
+        [
+          "used_space",
+          "bigint",
+          "NOT NULL",
+          "已使用空间"
+        ],
+        [
+          "used_inodes",
+          "bigint",
+          "NOT NULL",
+          "已使用 inode 数"
+        ]
+      ]
+    },
+    {
+      "id": "change_log",
+      "area": "卷与权限",
+      "about": "启用变更日志后记录元数据操作。",
+      "fields": [
+        [
+          "id",
+          "bigint",
+          "PK",
+          "变更记录编号"
+        ],
+        [
+          "entry",
+          "text",
+          "NOT NULL",
+          "元数据变更条目"
+        ]
+      ]
+    },
+    {
+      "id": "edge",
+      "area": "目录与 inode",
+      "about": "用父目录和名称定位目标 inode。硬链接可以有多个目录项指向同一 inode。",
+      "fields": [
+        [
+          "id",
+          "bigint",
+          "PK",
+          "目录项编号"
+        ],
+        [
+          "parent",
+          "bigint",
+          "NOT NULL",
+          "父目录 inode"
+        ],
+        [
+          "name",
+          "bytea",
+          "NOT NULL",
+          "文件名的原始字节"
+        ],
+        [
+          "inode",
+          "bigint",
+          "NOT NULL",
+          "目标 inode"
+        ],
+        [
+          "type",
+          "integer",
+          "NOT NULL",
+          "目标节点类型"
+        ]
+      ]
+    },
+    {
+      "id": "node",
+      "area": "目录与 inode",
+      "about": "每个 inode 的文件类型、权限、所有者、时间和大小。",
+      "fields": [
+        [
+          "inode",
+          "bigint",
+          "PK",
+          "节点编号"
+        ],
+        [
+          "type",
+          "integer",
+          "NOT NULL",
+          "节点类型"
+        ],
+        [
+          "flags",
+          "integer",
+          "NOT NULL",
+          "节点标志"
+        ],
+        [
+          "mode",
+          "integer",
+          "NOT NULL",
+          "POSIX 权限位"
+        ],
+        [
+          "uid",
+          "integer",
+          "NOT NULL",
+          "所有者 UID"
+        ],
+        [
+          "gid",
+          "integer",
+          "NOT NULL",
+          "所属组 GID"
+        ],
+        [
+          "atime",
+          "bigint",
+          "NOT NULL",
+          "自 Unix 纪元起的访问时间（微秒）"
+        ],
+        [
+          "mtime",
+          "bigint",
+          "NOT NULL",
+          "自 Unix 纪元起的内容修改时间（微秒）"
+        ],
+        [
+          "ctime",
+          "bigint",
+          "NOT NULL",
+          "自 Unix 纪元起的属性变更时间（微秒）"
+        ],
+        [
+          "atimensec",
+          "integer",
+          "NOT NULL",
+          "访问时间的纳秒余数"
+        ],
+        [
+          "mtimensec",
+          "integer",
+          "NOT NULL",
+          "修改时间的纳秒余数"
+        ],
+        [
+          "ctimensec",
+          "integer",
+          "NOT NULL",
+          "变更时间的纳秒余数"
+        ],
+        [
+          "nlink",
+          "integer",
+          "NOT NULL",
+          "硬链接数"
+        ],
+        [
+          "length",
+          "bigint",
+          "NOT NULL",
+          "逻辑字节长度"
+        ],
+        [
+          "rdev",
+          "integer",
+          "NULL",
+          "设备文件的设备号"
+        ],
+        [
+          "parent",
+          "bigint",
+          "NULL",
+          "记录的父目录 inode，多硬链接时可为 0"
+        ],
+        [
+          "access_acl_id",
+          "integer",
+          "NULL",
+          "访问 ACL 编号"
+        ],
+        [
+          "default_acl_id",
+          "integer",
+          "NULL",
+          "默认 ACL 编号"
+        ],
+        [
+          "tier_id",
+          "integer",
+          "NULL",
+          "存储层编号"
+        ]
+      ]
+    },
+    {
+      "id": "symlink",
+      "area": "目录与 inode",
+      "about": "符号链接保存的目标路径。",
+      "fields": [
+        [
+          "inode",
+          "bigint",
+          "PK",
+          "符号链接 inode"
+        ],
+        [
+          "target",
+          "bytea",
+          "NOT NULL",
+          "目标路径字节"
+        ]
+      ]
+    },
+    {
+      "id": "xattr",
+      "area": "目录与 inode",
+      "about": "每个 inode 可以拥有多个命名的扩展属性。",
+      "fields": [
+        [
+          "id",
+          "bigint",
+          "PK",
+          "属性记录编号"
+        ],
+        [
+          "inode",
+          "bigint",
+          "NOT NULL",
+          "所属 inode"
+        ],
+        [
+          "name",
+          "character varying(255)",
+          "NOT NULL",
+          "属性名"
+        ],
+        [
+          "value",
+          "bytea",
+          "NOT NULL",
+          "属性值"
+        ]
+      ]
+    },
+    {
+      "id": "dir_stats",
+      "area": "目录与 inode",
+      "about": "保存目录的空间与 inode 用量统计。",
+      "fields": [
+        [
+          "inode",
+          "bigint",
+          "PK",
+          "目录 inode"
+        ],
+        [
+          "data_length",
+          "bigint",
+          "NOT NULL",
+          "统计的数据长度"
+        ],
+        [
+          "used_space",
+          "bigint",
+          "NOT NULL",
+          "统计的空间用量"
+        ],
+        [
+          "used_inodes",
+          "bigint",
+          "NOT NULL",
+          "统计的 inode 数量"
+        ]
+      ]
+    },
+    {
+      "id": "dir_quota",
+      "area": "目录与 inode",
+      "about": "目录配额的上限及当前统计值。",
+      "fields": [
+        [
+          "inode",
+          "bigint",
+          "PK",
+          "目录 inode"
+        ],
+        [
+          "max_space",
+          "bigint",
+          "NOT NULL",
+          "空间上限"
+        ],
+        [
+          "max_inodes",
+          "bigint",
+          "NOT NULL",
+          "inode 数量上限"
+        ],
+        [
+          "used_space",
+          "bigint",
+          "NOT NULL",
+          "已使用空间"
+        ],
+        [
+          "used_inodes",
+          "bigint",
+          "NOT NULL",
+          "已使用 inode 数"
+        ]
+      ]
+    },
+    {
+      "id": "chunk",
+      "area": "数据分片与回收",
+      "about": "按文件 inode 和块序号定位编码的 slice 列表。文件字节保存在对象存储。",
+      "fields": [
+        [
+          "id",
+          "bigint",
+          "PK",
+          "块记录编号"
+        ],
+        [
+          "inode",
+          "bigint",
+          "NOT NULL",
+          "文件 inode"
+        ],
+        [
+          "indx",
+          "integer",
+          "NOT NULL",
+          "文件内的块序号"
+        ],
+        [
+          "slices",
+          "bytea",
+          "NOT NULL",
+          "编码的分片列表，含位置、分片编号、大小和范围"
+        ]
+      ]
+    },
+    {
+      "id": "chunk_ref",
+      "area": "数据分片与回收",
+      "about": "跟踪数据分片的引用变化，部分分片可以没有显式引用记录。",
+      "fields": [
+        [
+          "chunkid",
+          "bigint",
+          "PK",
+          "分片编号"
+        ],
+        [
+          "size",
+          "integer",
+          "NOT NULL",
+          "分片大小"
+        ],
+        [
+          "refs",
+          "integer",
+          "NOT NULL",
+          "引用计数值"
+        ]
+      ]
+    },
+    {
+      "id": "delslices",
+      "area": "数据分片与回收",
+      "about": "记录等待延迟清理的一组分片。",
+      "fields": [
+        [
+          "chunkid",
+          "bigint",
+          "PK",
+          "此批延迟清理记录的编号"
+        ],
+        [
+          "deleted",
+          "bigint",
+          "NOT NULL",
+          "登记删除的时间"
+        ],
+        [
+          "slices",
+          "bytea",
+          "NOT NULL",
+          "待回收分片的编码列表"
+        ]
+      ]
+    },
+    {
+      "id": "delfile",
+      "area": "数据分片与回收",
+      "about": "等待清理文件数据的记录，原 inode 可能已经删除。",
+      "fields": [
+        [
+          "inode",
+          "bigint",
+          "PK",
+          "待清理文件的原 inode"
+        ],
+        [
+          "length",
+          "bigint",
+          "NOT NULL",
+          "文件长度"
+        ],
+        [
+          "expire",
+          "bigint",
+          "NOT NULL",
+          "清理时间字段"
+        ]
+      ]
+    },
+    {
+      "id": "detached_node",
+      "area": "数据分片与回收",
+      "about": "记录等待处理的、尚未接入目录树的节点。",
+      "fields": [
+        [
+          "inode",
+          "bigint",
+          "PK",
+          "节点 inode"
+        ],
+        [
+          "added",
+          "bigint",
+          "NOT NULL",
+          "登记时间"
+        ]
+      ]
+    },
+    {
+      "id": "session2",
+      "area": "挂载会话与锁",
+      "about": "当前挂载客户端会话及其有效期。",
+      "fields": [
+        [
+          "sid",
+          "bigint",
+          "PK",
+          "会话编号"
+        ],
+        [
+          "expire",
+          "bigint",
+          "NOT NULL",
+          "会话过期时间"
+        ],
+        [
+          "info",
+          "bytea",
+          "NULL",
+          "编码的客户端信息"
+        ]
+      ]
+    },
+    {
+      "id": "sustained",
+      "area": "挂载会话与锁",
+      "about": "记录目录项删除后仍被会话打开的文件。",
+      "fields": [
+        [
+          "id",
+          "bigint",
+          "PK",
+          "记录编号"
+        ],
+        [
+          "sid",
+          "bigint",
+          "NOT NULL",
+          "持有文件的会话"
+        ],
+        [
+          "inode",
+          "bigint",
+          "NOT NULL",
+          "仍被使用的文件 inode"
+        ]
+      ]
+    },
+    {
+      "id": "flock",
+      "area": "挂载会话与锁",
+      "about": "记录挂载会话持有的文件级锁。",
+      "fields": [
+        [
+          "id",
+          "bigint",
+          "PK",
+          "锁记录编号"
+        ],
+        [
+          "inode",
+          "bigint",
+          "NOT NULL",
+          "被锁定的 inode"
+        ],
+        [
+          "sid",
+          "bigint",
+          "NOT NULL",
+          "所属会话"
+        ],
+        [
+          "owner",
+          "bigint",
+          "NOT NULL",
+          "锁所有者标识"
+        ],
+        [
+          "ltype",
+          "integer",
+          "NOT NULL",
+          "锁类型"
+        ]
+      ]
+    },
+    {
+      "id": "plock",
+      "area": "挂载会话与锁",
+      "about": "记录 POSIX 字节范围锁。",
+      "fields": [
+        [
+          "id",
+          "bigint",
+          "PK",
+          "锁记录编号"
+        ],
+        [
+          "inode",
+          "bigint",
+          "NOT NULL",
+          "被锁定的 inode"
+        ],
+        [
+          "sid",
+          "bigint",
+          "NOT NULL",
+          "所属会话"
+        ],
+        [
+          "owner",
+          "bigint",
+          "NOT NULL",
+          "锁所有者标识"
+        ],
+        [
+          "records",
+          "bytea",
+          "NOT NULL",
+          "编码后的锁区间与类型"
+        ]
+      ]
+    }
+  ],
+  "links": [
+    [
+      "edge",
+      "parent",
+      "node",
+      "inode",
+      "目录项所在的目录"
+    ],
+    [
+      "edge",
+      "inode",
+      "node",
+      "inode",
+      "目录项指向的节点"
+    ],
+    [
+      "node",
+      "parent",
+      "node",
+      "inode",
+      "父目录"
+    ],
+    [
+      "symlink",
+      "inode",
+      "node",
+      "inode",
+      "符号链接目标"
+    ],
+    [
+      "xattr",
+      "inode",
+      "node",
+      "inode",
+      "节点的扩展属性"
+    ],
+    [
+      "dir_quota",
+      "inode",
+      "node",
+      "inode",
+      "目录的配额"
+    ],
+    [
+      "dir_stats",
+      "inode",
+      "node",
+      "inode",
+      "目录的用量"
+    ],
+    [
+      "chunk",
+      "inode",
+      "node",
+      "inode",
+      "文件的数据块"
+    ],
+    [
+      "detached_node",
+      "inode",
+      "node",
+      "inode",
+      "待处理节点"
+    ],
+    [
+      "delfile",
+      "inode",
+      "node",
+      "inode",
+      "历史文件编号，节点行可能已删除"
+    ],
+    [
+      "sustained",
+      "inode",
+      "node",
+      "inode",
+      "打开后被删除的文件"
+    ],
+    [
+      "flock",
+      "inode",
+      "node",
+      "inode",
+      "文件级锁"
+    ],
+    [
+      "plock",
+      "inode",
+      "node",
+      "inode",
+      "字节范围锁"
+    ],
+    [
+      "sustained",
+      "sid",
+      "session2",
+      "sid",
+      "所属挂载会话"
+    ],
+    [
+      "flock",
+      "sid",
+      "session2",
+      "sid",
+      "所属挂载会话"
+    ],
+    [
+      "plock",
+      "sid",
+      "session2",
+      "sid",
+      "所属挂载会话"
+    ],
+    [
+      "node",
+      "access_acl_id",
+      "acl",
+      "id",
+      "访问权限规则"
+    ],
+    [
+      "node",
+      "default_acl_id",
+      "acl",
+      "id",
+      "默认权限规则"
+    ],
+    [
+      "chunk",
+      "slices",
+      "chunk_ref",
+      "chunkid",
+      "编码列表中的分片编号，引用记录按需存在"
+    ],
+    [
+      "delslices",
+      "slices",
+      "chunk_ref",
+      "chunkid",
+      "编码列表中的待清理分片"
+    ],
+    [
+      "user_group_quota",
+      "qkey",
+      "node",
+      "uid",
+      "qtype 为 1 时按 UID 统计"
+    ],
+    [
+      "user_group_quota",
+      "qkey",
+      "node",
+      "gid",
+      "qtype 为 2 时按 GID 统计"
+    ]
+  ]
+}

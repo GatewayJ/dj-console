@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -36,13 +37,36 @@ func powershellValue(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
-func posixMount(cli, name, meta, password, bucket string) string {
-	dir := `"$HOME/mnt/` + name + `"`
-	args := ""
-	if bucket != "" {
-		args = "--bucket " + shellValue(bucket) + " "
+func workspaceMountOptions(platform string) []string {
+	var bufferMiB string
+	switch platform {
+	case "darwin":
+		bufferMiB = "300"
+	case "linux":
+		bufferMiB = "64"
+	default:
+		return nil
 	}
-	return "mkdir -p " + dir + " &&\nMETA_PASSWORD=" + shellValue(password) + " " + shellValue(cli) + " mount " + args + shellValue(meta) + " " + dir
+	return []string{
+		"attr-cache=1s", "entry-cache=1s", "dir-entry-cache=1s",
+		"negative-entry-cache=0s", "open-cache=2s", "atime-mode=noatime", "max-uploads=20",
+		"max-downloads=200", "prefetch=1", "buffer-size=" + bufferMiB, "writeback=false",
+	}
+}
+
+func posixMount(platform, cli, name, meta, password, bucket string) string {
+	dir := `"$HOME/mnt/` + name + `"`
+	lines := []string{"mkdir -p " + dir + " &&\nMETA_PASSWORD=" + shellValue(password) + " " + shellValue(cli) + " mount"}
+	if platform == "darwin" {
+		lines = append(lines, "-o auto_cache")
+	}
+	for _, option := range workspaceMountOptions(platform) {
+		lines = append(lines, "--"+option)
+	}
+	if bucket != "" {
+		lines = append(lines, "--bucket "+shellValue(bucket))
+	}
+	return strings.Join(append(lines, shellValue(meta)+" "+dir), " \\\n  ")
 }
 
 func loopback(u *url.URL) bool {
@@ -60,9 +84,10 @@ func makeGuide(p filesystem.Profile, storage jfsclient.Storage, cli string, defa
 	if g.Storage == "" {
 		g.Storage = storage.Kind
 	}
-	pc := guideTarget{Label: "Linux / macOS", Help: "客户端需要安装 JuiceFS，Linux 需要 FUSE，macOS 需要 macFUSE。保持挂载终端打开。"}
+	linux := guideTarget{Label: "Linux", Help: "安装 JuiceFS 和 FUSE 后执行。保持挂载终端打开。"}
+	mac := guideTarget{Label: "macOS", Help: "安装 JuiceFS 和 macFUSE 后执行。auto_cache 让 Mac 在对端修改文件后重新读取内容。保持挂载终端打开。"}
 	win := guideTarget{Label: "Windows", Help: "在已安装 JuiceFS 和 WinFsp 的 PowerShell 中执行。使用空闲盘符 J:，保持挂载终端打开。"}
-	host := guideTarget{Label: "服务器本机", Help: "在运行 Console 的服务器终端执行。", Commands: []guideCommand{{"挂载到 ~/mnt/" + p.Name, posixMount(cli, p.Name, p.MetaURL, password, "")}}}
+	host := guideTarget{Label: "服务器本机", Help: "在运行 Console 的服务器终端执行。", Commands: []guideCommand{{"挂载到 ~/mnt/" + p.Name, posixMount(runtime.GOOS, cli, p.Name, p.MetaURL, password, "")}}}
 	kube := guideTarget{Label: "Kubernetes CSI"}
 	remoteMeta, bucket := defaults.ClientURLs(*meta, object, storage.Kind)
 	g.ClientMetaURL = remoteMeta.String()
@@ -74,13 +99,14 @@ func makeGuide(p filesystem.Profile, storage jfsclient.Storage, cli string, defa
 	localOnly := loopback(&remoteMeta) || loopback(object)
 	switch {
 	case storage.Kind == "file" || storage.Kind == "mem":
-		pc.Help = "当前卷使用服务器本地存储，仅提供服务器本机命令。"
-		win.Help, kube.Help = pc.Help, pc.Help
+		linux.Help = "当前卷使用服务器本地存储，仅提供服务器本机命令。"
+		mac.Help, win.Help, kube.Help = linux.Help, linux.Help, linux.Help
 	case localOnly:
-		pc.Help = "当前卷使用回环地址。请将对应服务的 client_endpoint 配置为客户端可达的公网或内网地址。"
-		win.Help = pc.Help
+		linux.Help = "当前卷使用回环地址。请将对应服务的 client_endpoint 配置为客户端可达的公网或内网地址。"
+		mac.Help, win.Help = linux.Help, linux.Help
 	default:
-		pc.Commands = []guideCommand{{"执行挂载", posixMount("juicefs", p.Name, remoteMeta.String(), password, bucket)}}
+		linux.Commands = []guideCommand{{"执行挂载", posixMount("linux", "juicefs", p.Name, remoteMeta.String(), password, bucket)}}
+		mac.Commands = []guideCommand{{"执行挂载", posixMount("darwin", "juicefs", p.Name, remoteMeta.String(), password, bucket)}}
 		args := ""
 		if bucket != "" {
 			args = "--bucket " + powershellValue(bucket) + " "
@@ -100,7 +126,7 @@ func makeGuide(p filesystem.Profile, storage jfsclient.Storage, cli string, defa
 			kube.Commands = []guideCommand{{"在配置了 kubectl 的终端执行", csiMount(p.Name, authURL.String(), bucket, false)}}
 		}
 	}
-	g.Targets = []guideTarget{pc, win, host, kube}
+	g.Targets = []guideTarget{linux, mac, win, host, kube}
 	return g
 }
 
@@ -109,9 +135,13 @@ func csiMount(name, meta, bucket string, preview bool) string {
 	if preview {
 		action = "create --dry-run=client -o name"
 	}
-	options := ""
+	mountOptions := workspaceMountOptions("linux")
 	if bucket != "" {
-		options = "\n  mountOptions:\n    - " + strconv.Quote("bucket="+bucket)
+		mountOptions = append(mountOptions, "bucket="+bucket)
+	}
+	var options strings.Builder
+	for _, option := range mountOptions {
+		options.WriteString("\n    - " + strconv.Quote(option))
 	}
 	return fmt.Sprintf(`kubectl %[3]s -f - <<'JUICEFS_VOLUME'
 apiVersion: v1
@@ -129,7 +159,8 @@ kind: PersistentVolume
 metadata:
   name: juicefs-%[1]s
 spec:
-  capacity: {storage: 1Gi}%[4]s
+  capacity: {storage: 1Gi}
+  mountOptions:%[4]s
   accessModes: [ReadWriteMany]
   persistentVolumeReclaimPolicy: Retain
   storageClassName: ""
@@ -150,5 +181,5 @@ spec:
   volumeName: juicefs-%[1]s
   accessModes: [ReadWriteMany]
   resources: {requests: {storage: 1Gi}}
-JUICEFS_VOLUME`, name, strconv.Quote(meta), action, options)
+JUICEFS_VOLUME`, name, strconv.Quote(meta), action, options.String())
 }

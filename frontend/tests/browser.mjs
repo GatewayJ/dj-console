@@ -180,8 +180,15 @@ try {
     await tab(label);
     await heading(title);
   }
-  await page.locator("#guide-target").selectOption("2");
+  await page.locator("#guide-target").selectOption({ label: "服务器本机" });
   await page.locator(".guide-command pre").waitFor();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+  await click("复制命令");
+  assert.ok(
+    (await page.evaluate(() => navigator.clipboard.readText())) ===
+      (await page.locator(".guide-command pre").textContent()),
+    "copied mount command matches the displayed command",
+  );
   assert.ok(
     (await page.locator(".guide-password input").inputValue()) === metaPassword,
     "guide password",

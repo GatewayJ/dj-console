@@ -228,7 +228,9 @@ def smoke():
             API("http://"+addr).call(guide_route, {}, 401)
             guide = admin.call(guide_route, {})
             assert guide["Account"] == "tester" and guide["Password"] == password
-            assert guide["Storage"] == "file" and guide["Targets"][2]["Commands"]
+            targets = {target["Label"]: target["Commands"] for target in guide["Targets"]}
+            assert guide["Storage"] == "file" and targets["服务器本机"]
+            assert not targets["macOS"] and not targets["Linux"]
             assert password not in json.dumps(view("connection"))
             assert view("status")["Setting"]["Name"] == a
             if not os.environ.get("JUICEFS_PREVIOUS_BIN"):

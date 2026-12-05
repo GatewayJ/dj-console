@@ -174,7 +174,7 @@ func (s *Runner) command(ctx context.Context, p filesystem.Profile, op string, e
 		return "", fmt.Errorf("%s 失败 (%v)\n%s", op, err, out)
 	}
 	switch op {
-	case "account-quota", "sync", "objbench", "bench", "mount-info", "path-compact", "fsck", "gc", "restore", "tier-list", "stats", "cache-check", "cache-warm", "cache-evict":
+	case "destroy", "account-quota", "sync", "objbench", "bench", "mount-info", "path-compact", "fsck", "gc", "restore", "tier-list", "stats", "cache-check", "cache-warm", "cache-evict":
 		if buf.failed {
 			return "", fmt.Errorf("%s 返回异常，请检查结果\n%s", op, out)
 		}

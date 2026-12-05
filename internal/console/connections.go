@@ -18,7 +18,15 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	var historyStart int
 	if in.Mode == "attach" {
+		s.mu.Lock()
+		_, exists := s.records.Connections[p.Name]
+		historyStart = len(s.records.Jobs)
+		s.mu.Unlock()
+		if exists {
+			return "", errors.New("卷名已存在")
+		}
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		if _, err = s.runtime.SDK(ctx, p, jfsclient.Request{Operation: "status"}); err != nil {
@@ -29,6 +37,12 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 	defer s.mu.Unlock()
 	if s.profiles[p.Name].Name != "" {
 		return "", errors.New("该卷由部署配置管理")
+	}
+	// A concurrent destroy may have removed the registration after the SDK check.
+	if in.Mode == "attach" && slices.ContainsFunc(s.records.Jobs[historyStart:], func(j job) bool {
+		return j.Volume == p.Name && j.Action == "destroy" && j.State == "succeeded"
+	}) {
+		return "", errors.New("验证连接期间该卷已销毁")
 	}
 	prev, exists := s.records.Connections[p.Name]
 	if in.Mode == "update" {

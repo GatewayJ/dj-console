@@ -14,14 +14,18 @@ import (
 	"juicefs-console/internal/filesystem"
 )
 
-type volume struct{ Name, Tenant, Engine string }
+type volume struct {
+	Name, Tenant, Engine string
+	Destroying           bool `json:"Destroying,omitempty"`
+}
 type savedConnection struct {
 	Profile filesystem.Profile
 	Secret  []byte
 }
 type records struct {
-	Connections map[string]savedConnection
-	Jobs        []job
+	RetiredProfiles map[string]string `json:",omitempty"`
+	Connections     map[string]savedConnection
+	Jobs            []job
 }
 
 func (s *server) loadRecords() error {
@@ -52,6 +56,13 @@ func (s *server) loadRecords() error {
 		}
 	}
 	changed := false
+	for name, endpoint := range s.records.RetiredProfiles {
+		p, ok := s.profiles[name]
+		if !ok || profileEndpoint(p) != endpoint {
+			delete(s.records.RetiredProfiles, name)
+			changed = true
+		}
+	}
 	for i := range s.records.Jobs {
 		j := &s.records.Jobs[i]
 		if j.State == "running" {
@@ -91,8 +102,16 @@ func (s *server) resolveMetadataPassword(p filesystem.Profile) filesystem.Profil
 	return p
 }
 
+func profileEndpoint(p filesystem.Profile) string {
+	u, _ := url.Parse(p.MetaURL) // Deployment profiles have already been validated.
+	return filesystem.EndpointID(u)
+}
+
 func (s *server) lookupLocked(name string) (filesystem.Profile, error) {
 	if p, ok := s.profiles[name]; ok {
+		if s.records.RetiredProfiles[name] == profileEndpoint(p) {
+			return filesystem.Profile{}, os.ErrNotExist
+		}
 		return p, nil
 	}
 	c, ok := s.records.Connections[name]
@@ -116,13 +135,22 @@ func (s *server) listVolumes() []volume {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	profiles := maps.Clone(s.profiles)
+	for name := range s.records.RetiredProfiles {
+		delete(profiles, name)
+	}
 	for name, c := range s.records.Connections {
 		profiles[name] = c.Profile
+	}
+	destroying := make(map[string]bool)
+	for _, j := range s.records.Jobs {
+		if j.Action == "destroy" && j.State == "running" {
+			destroying[j.Volume] = true
+		}
 	}
 	out := make([]volume, 0, len(profiles))
 	for _, p := range profiles {
 		engine, _, _ := strings.Cut(p.MetaURL, ":")
-		out = append(out, volume{p.Name, p.Tenant, engine})
+		out = append(out, volume{Name: p.Name, Tenant: p.Tenant, Engine: engine, Destroying: destroying[p.Name]})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Tenant != out[j].Tenant {

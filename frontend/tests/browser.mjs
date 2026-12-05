@@ -221,6 +221,46 @@ try {
   await page.getByText("配置已保存并生效。", { exact: true }).waitFor();
   await click("从磁盘重新加载");
   await page.getByText("已加载磁盘配置。", { exact: true }).waitFor();
+  await page.getByRole("link", { name: "文件系统", exact: true }).click();
+  await tab("概况");
+  const uuid = await page
+    .getByRole("row")
+    .filter({ hasText: "文件系统 UUID" })
+    .locator("td")
+    .last()
+    .innerText();
+  assert.match(uuid, /^[0-9a-f-]{36}$/i);
+  await tab("维护");
+  // Use the disposable fixture only. A well-formed mismatched UUID reaches the CLI.
+  await submitOperation("销毁文件系统", {
+    UUID: "00000000-0000-0000-0000-000000000000",
+    Confirm: volume,
+  });
+  await page
+    .getByRole("row")
+    .filter({ hasText: "销毁文件系统" })
+    .getByText("失败", { exact: true })
+    .waitFor();
+  await page
+    .locator("aside .volume.chosen")
+    .filter({ hasText: volume })
+    .waitFor();
+  await tab("维护");
+  await submitOperation("销毁文件系统", { UUID: uuid, Confirm: volume });
+  await page.getByText("当前账号尚无可访问的卷").waitFor();
+  assert.equal(await page.locator("aside .volume").count(), 0);
+  await page.getByRole("link", { name: "操作记录", exact: true }).click();
+  await page.getByRole("searchbox").fill(volume);
+  await click("查询");
+  const destroys = page
+    .getByRole("row")
+    .filter({ hasText: "销毁文件系统" })
+    .filter({ hasText: volume });
+  await destroys.getByText("完成", { exact: true }).waitFor();
+  await destroys.getByText("失败", { exact: true }).waitFor();
+  console.log(
+    "PASS failed destroy retained its connection, successful destroy removed the last volume and preserved both audit records",
+  );
   await click("退出");
   await heading("登录控制台");
   assert.deepEqual(errors, []);

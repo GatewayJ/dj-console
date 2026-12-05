@@ -21,16 +21,19 @@ export function useResource(source, load, poll = () => false) {
       data.value = null;
       error.value = "";
       pending.value = true;
-      try {
-        const result = await load(key, controller.signal);
-        if (controller.signal.aborted) return;
-        data.value = result;
-        if (poll(result)) timer = setTimeout(refresh, 1500);
-      } catch (err) {
-        if (!controller.signal.aborted) error.value = err.message;
-      } finally {
-        if (!controller.signal.aborted) pending.value = false;
+      async function read() {
+        try {
+          const result = await load(key, controller.signal);
+          if (controller.signal.aborted) return;
+          data.value = result;
+          if (poll(result)) timer = setTimeout(read, 1500);
+        } catch (err) {
+          if (!controller.signal.aborted) error.value = err.message;
+        } finally {
+          if (!controller.signal.aborted) pending.value = false;
+        }
       }
+      await read();
     },
     { immediate: true },
   );

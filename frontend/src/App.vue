@@ -1,12 +1,18 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from "vue";
 import { api } from "./api.js";
+import OperationsPage from "./volumes/OperationsPage.vue";
 import FilesPage from "./volumes/FilesPage.vue";
 import ConfigPage from "./ConfigPage.vue";
 import SchemaPage from "./schema/SchemaPage.vue";
 import SecretField from "./components/SecretField.vue";
 
-const pages = { files: "文件系统", config: "配置文件", schema: "元数据 ER 图" };
+const pages = {
+  files: "文件系统",
+  config: "配置文件",
+  schema: "元数据 ER 图",
+  operations: "操作记录",
+};
 const currentPage = () =>
   Object.hasOwn(pages, location.hash.slice(1))
     ? location.hash.slice(1)
@@ -115,6 +121,7 @@ onBeforeUnmount(() => {
     <template v-else>
       <div class="error" role="alert" v-if="loginError">{{ loginError }}</div>
       <FilesPage v-if="page === 'files'" v-model:selection="selection" />
+      <OperationsPage v-else-if="page === 'operations'" />
       <ConfigPage
         v-else-if="page === 'config'"
         v-model:draft="draft"

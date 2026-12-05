@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"time"
@@ -74,6 +75,17 @@ func (s *server) runJob(p filesystem.Profile, j job, a action) {
 			if next.Jobs[i].ID == j.ID {
 				next.Jobs[i] = j
 				break
+			}
+		}
+		if j.Action == "destroy" && j.State == "succeeded" {
+			next.Connections = maps.Clone(next.Connections)
+			delete(next.Connections, p.Name)
+			if _, configured := s.profiles[p.Name]; configured {
+				next.RetiredProfiles = maps.Clone(next.RetiredProfiles)
+				if next.RetiredProfiles == nil {
+					next.RetiredProfiles = make(map[string]string)
+				}
+				next.RetiredProfiles[p.Name] = profileEndpoint(p)
 			}
 		}
 		if err = s.saveLocked(next); err != nil {

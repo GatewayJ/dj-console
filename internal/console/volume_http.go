@@ -108,6 +108,7 @@ func (s *server) inspect(w http.ResponseWriter, r *http.Request) {
 func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
 	filter := r.URL.Query().Get("volume")
 	group := r.URL.Query().Get("group")
+	before := r.URL.Query().Get("before")
 	if group == "latest" && filter == "" {
 		problem(w, 400, "请选择文件系统")
 		return
@@ -117,6 +118,12 @@ func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	for i := len(s.records.Jobs) - 1; i >= 0 && (group == "latest" || len(out) < 100); i-- {
 		j := s.records.Jobs[i]
+		if before != "" {
+			if before == j.ID {
+				before = ""
+			}
+			continue
+		}
 		if group == "backups" && j.Action != "backup" && j.Action != "recover" && j.Action != "verify-backup" {
 			continue
 		}

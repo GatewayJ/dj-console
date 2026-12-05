@@ -16,6 +16,7 @@ const {
 } = useResource(
   () => "/api/volumes",
   (url, signal) => api(url, undefined, signal),
+  (rows) => rows.some((v) => v.Destroying),
 );
 const active = computed(() =>
   volumes.value?.find((v) => v.Name === selection.value.volume),
@@ -49,7 +50,7 @@ function action(op, preset = {}) {
       const tab = selection.value.tab;
       update({
         tab:
-          tab === "maintenance" ||
+          (tab === "maintenance" && op !== "destroy") ||
           (tab === "quotas" && op.endsWith("-account-quota"))
             ? tab
             : resultTab(op),

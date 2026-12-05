@@ -91,7 +91,7 @@ bin/juicefs-console -config /etc/juicefs-console/console.json -juicefs /usr/loca
 - 在「挂载客户端」选择会话查看详情。部署配置可在对应卷设置绝对路径 `local_mount`。服务核对挂载点、进程和卷 UUID 后，允许采样、预热、检查或清除缓存并生成诊断包。其他主机的原生挂载显示需要在客户端执行的 CLI 命令。
 - 在「维护」修改对象存储凭证、管理存储分层、按 UUID 销毁卷，或者检查文件一致性、管理回收站、清理孤立对象、合并分片以及备份元数据。备份验证使用 CLI 将备份导入临时 Badger 目录并读取卷状态，需要 CLI 包含 Badger 驱动。元数据备份和对象内容需要分别保存。
 - 在「监控记录」查看最近 96 次容量采样，历史保存七天。可配置 `-prometheus` 及 `JFS_CONSOLE_PROMETHEUS_TOKEN` 读取挂载客户端的速率与延迟。
-- 在「操作记录」查看任务及结果。每个卷同时执行一项管理任务。重启时，服务标记上次中断的任务。
+- 销毁成功后，Console 自动移除该卷的连接并刷新文件系统列表。销毁失败时保留连接。顶部「操作记录」可按卷名查询历史任务，包括已销毁的卷。每个卷同时执行一项管理任务。重启时，服务标记上次中断的任务。
 
 卷本身的元数据和文件内容仍由 JuiceFS 管理。对于 PostgreSQL 卷，SDK 和 CLI 需要能访问该卷的 PostgreSQL 元数据服务和对象存储。[Go SDK 文档](https://juicefs.com/docs/community/deployment/go_sdk/) · [CLI 文档](https://juicefs.com/docs/community/command_reference/)
 

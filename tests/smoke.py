@@ -55,6 +55,27 @@ def free_port():
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
 
+def check_configured_destroy(admin, config, meta, pg_env, root):
+    name = "configured-retire"
+    subprocess.run([CLI, "format", "--storage", "file", "--bucket", str(root/"configured-objects"), meta, name],
+                   env=pg_env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    original = config.read_text()
+    cfg = json.loads(original)
+    cfg["volumes"] = [{"name":name, "tenant":"test-team", "meta_url":meta, "meta_password_env":"META_PASSWORD"}]
+    config.write_text(json.dumps(cfg))
+    try:
+        admin.call("config/reload", {})
+        uuid = admin.call("volumes/"+name+"/status")["Setting"]["UUID"]
+        result = admin.operation(name, "destroy", Confirm=name, UUID=uuid)
+        admin.call("config/reload", {})
+        assert all(v["Name"] != name for v in admin.call("volumes"))
+        admin.call("volumes/"+name+"/connection", code=404)
+        assert admin.call("jobs?volume="+name)[0]["ID"] == result["ID"]
+    finally:
+        config.write_text(original)
+        admin.call("config/reload", {})
+    print("PASS destroyed configured volume stays removed after config reload", flush=True)
+
 def smoke():
     with tempfile.TemporaryDirectory(prefix="juicefs-console-test-") as d, contextlib.ExitStack() as cleanup:
         root = Path(d)
@@ -298,8 +319,11 @@ def smoke():
             assert admin.call("backup/"+backup)
             volume_uuid = view("status")["Setting"]["UUID"]
             admin.call("volumes/"+a+"/actions", {"Op":"destroy","Confirm":a,"UUID":"wrong"},400)
-            admin.operation(a,"destroy",Confirm=a,UUID=volume_uuid)
-            admin.call("volumes/"+a+"/status",code=422)
+            destroyed = admin.operation(a,"destroy",Confirm=a,UUID=volume_uuid)
+            admin.call("volumes/"+a+"/status",code=404)
+            assert not any(v["Name"] == a for v in admin.call("volumes"))
+            assert any(j["ID"] == destroyed["ID"] for j in admin.call("jobs?volume="+a))
+            check_configured_destroy(admin, config, meta, pgenv, root)
             sql = [str(pgdir/"psql"), "-h", d, "-p", str(pgport), "-U", "tester", "-d", "postgres", "-Atqc"]
             subprocess.run(sql+["CREATE SCHEMA jfs_schema_foreign"],check=True)
             request = {"Mode":"format","Name":"schema-foreign","MetaURL":meta+"&connect_timeout=4",

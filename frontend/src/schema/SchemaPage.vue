@@ -1,9 +1,15 @@
 <script setup>
 import { computed, ref } from "vue";
+import TablePreview from "./TablePreview.vue";
 import SchemaDiagram from "./SchemaDiagram.vue";
 import DataTable from "../components/DataTable.vue";
 import { api } from "../api.js";
 import { useResource } from "../useResource.js";
+const props = defineProps({ selectedVolume: String });
+const preview = ref(null), volume = ref("");
+const { data: volumes, error: volumeError } = useResource(() => "/api/volumes", (url, signal) => api(url, undefined, signal));
+const pgVolumes = computed(() => (volumes.value || []).filter(v => v.Engine === "postgres"));
+const chosen = computed(() => [volume.value, props.selectedVolume].find(name => pgVolumes.value.some(v => v.Name === name)) || pgVolumes.value[0]?.Name || "");
 const { data, error } = useResource(
   () => "/api/schema",
   (url, signal) => api(url, undefined, signal),
@@ -71,7 +77,7 @@ const relations = computed(() =>
           </button>
         </div>
         <p class="muted">
-          选择表名可查看字段。虚线表示 Console 根据卷登记访问对应的
+          选择表名可查看字段和表内数据。虚线表示 Console 根据卷登记访问对应的
           schema，实线表示卷内字段之间的逻辑关联。
         </p>
         <SchemaDiagram
@@ -105,6 +111,7 @@ const relations = computed(() =>
           </p>
           <h2>{{ tableName(current) }}</h2>
           <p>{{ current.about }}</p>
+          <button @click="preview = { table: current.id, label: tableName(current) }">预览表数据</button>
           <DataTable
             :headers="['字段', '类型', '说明']"
             :rows="current.fields"
@@ -146,6 +153,7 @@ const relations = computed(() =>
     <details class="panel">
       <summary>旧版会话表</summary>
       <h3>jfs_session</h3>
+      <button @click="preview = { table: 'session', label: 'jfs_session' }">预览旧版会话数据</button>
       <p>旧版会话表。当前版本创建 jfs_session2，读取已有数据库时也支持旧表。</p>
       <DataTable
         :headers="['字段', 'PostgreSQL 类型', '用途']"
@@ -160,5 +168,7 @@ const relations = computed(() =>
       卷元数据字段按 JuiceFS CLI 1.4.2 创建的 PostgreSQL
       表结构整理，默认表前缀为 jfs_。文件内容保存在对象存储。
     </p>
+    <p v-if="volumeError" class="error">{{ volumeError }}</p>
+    <TablePreview v-if="preview" v-bind="preview" :volumes="pgVolumes" :volume="chosen" @close="preview = null" @volume="volume = $event" />
   </div>
 </template>

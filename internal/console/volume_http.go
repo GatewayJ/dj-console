@@ -65,7 +65,17 @@ func (s *server) inspect(w http.ResponseWriter, r *http.Request) {
 		}
 		respond(w, 200, out)
 		return
-	case "status", "quotas", "trash-status":
+	case "trash-status":
+		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+		defer cancel()
+		stats, err := s.runtime.TrashStatus(ctx, p)
+		if err != nil {
+			problem(w, 422, "回收站统计读取失败："+err.Error())
+			return
+		}
+		respond(w, 200, stats)
+		return
+	case "status", "quotas":
 	case "session":
 		req.SID, e = strconv.ParseUint(q.Get("sid"), 10, 64)
 		if e != nil || req.SID == 0 {
@@ -109,7 +119,7 @@ func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
 	filter := r.URL.Query().Get("volume")
 	group := r.URL.Query().Get("group")
 	before := r.URL.Query().Get("before")
-	if group == "latest" && filter == "" {
+	if (group == "latest" || group == "previous-scan") && filter == "" {
 		problem(w, 400, "请选择文件系统")
 		return
 	}
@@ -131,6 +141,13 @@ func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if filter != "" && j.Volume != filter {
+			continue
+		}
+		if group == "previous-scan" {
+			if j.Action == "gc" && j.State == "succeeded" {
+				out = append(out, j)
+				break
+			}
 			continue
 		}
 		if group == "latest" {

@@ -1,4 +1,5 @@
 <script setup>
+import ReportButton from "./ReportButton.vue";
 import { ref } from "vue";
 import { api } from "../api.js";
 import { useResource } from "../useResource.js";
@@ -56,10 +57,7 @@ function search() {
         }}</span>
       </td>
       <td>
-        <details v-if="j.Detail">
-          <summary>查看</summary>
-          <pre>{{ j.Detail }}</pre>
-        </details>
+        <ReportButton :job="j" />
       </td>
     </DataTable>
     <div v-if="cursors.length || data?.length === 100" class="actions">

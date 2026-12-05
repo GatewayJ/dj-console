@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	jfs "github.com/juicedata/juicefs/sdk/go"
+
 	"juicefs-console/internal/filesystem"
 )
 
@@ -215,16 +217,56 @@ type Setting struct {
 	VolumeFeatures
 }
 
-func (s *Runner) MetadataSetting(ctx context.Context, p filesystem.Profile) (Setting, error) {
-	cmd := exec.CommandContext(ctx, s.CLI, "status", p.MetaURL)
+type cliStatus struct {
+	Setting Setting
+	Stat    *jfs.TrashStat
+}
+
+func (s *Runner) readStatus(ctx context.Context, p filesystem.Profile, includeTrash bool) (cliStatus, error) {
+	args := []string{"status"}
+	if includeTrash {
+		args = append(args, "--more")
+	}
+	cmd := exec.CommandContext(ctx, s.CLI, append(args, p.MetaURL)...)
 	cmd.Env = childEnv(p)
 	data, err := cmd.Output()
-	var status struct{ Setting Setting }
-	if err == nil {
-		err = json.Unmarshal(data, &status)
+	var result cliStatus
+	if ctx.Err() != nil {
+		return result, ctx.Err()
 	}
-	if err != nil || status.Setting.UUID == "" {
-		return Setting{}, errors.New("无法通过 JuiceFS 读取卷设置")
+	if err != nil || json.Unmarshal(data, &result) != nil || result.Setting.UUID == "" {
+		return cliStatus{}, errors.New("无法通过 JuiceFS 读取卷状态")
 	}
-	return status.Setting, nil
+	return result, nil
+}
+
+func (s *Runner) MetadataSetting(ctx context.Context, p filesystem.Profile) (Setting, error) {
+	status, err := s.readStatus(ctx, p, false)
+	return status.Setting, err
+}
+
+type TrashStatus struct {
+	jfs.TrashStat
+	TrashDays int
+}
+
+// Status --more counts delayed slices without requiring a writable SDK mount.
+func (s *Runner) TrashStatus(ctx context.Context, p filesystem.Profile) (TrashStatus, error) {
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	case <-ctx.Done():
+		return TrashStatus{}, ctx.Err()
+	}
+	status, err := s.readStatus(ctx, p, true)
+	if err != nil {
+		return TrashStatus{}, err
+	}
+	if status.Setting.Name != p.Name {
+		return TrashStatus{}, errors.New("配置的卷名与元数据中的卷名不一致")
+	}
+	if status.Stat == nil {
+		return TrashStatus{}, errors.New("JuiceFS 未返回回收站统计")
+	}
+	return TrashStatus{TrashStat: *status.Stat, TrashDays: status.Setting.TrashDays}, nil
 }

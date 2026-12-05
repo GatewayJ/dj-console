@@ -64,7 +64,7 @@ func sdkWrite(op string) bool {
 	return false
 }
 func sdkAction(c *jfs.Client, r Request) (any, error) {
-	s, err := c.Status(r.Operation == "trash-status")
+	s, err := c.Status(false)
 	if err != nil {
 		return nil, err
 	}
@@ -93,8 +93,6 @@ func sdkAction(c *jfs.Client, r Request) (any, error) {
 		return s, nil
 	case "guide-storage":
 		return StorageEndpoint(s.Setting.Storage, s.Setting.Bucket), nil
-	case "trash-status":
-		return s.Stat.Trash, nil
 	case "session":
 		return c.SessionInfo(r.SID)
 	case "quotas":

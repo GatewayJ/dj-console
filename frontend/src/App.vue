@@ -127,7 +127,7 @@ onBeforeUnmount(() => {
         v-model:draft="draft"
         @reauth="expire"
       />
-      <SchemaPage v-else />
+      <SchemaPage v-else :selected-volume="selection.volume" />
     </template>
   </main>
 </template>

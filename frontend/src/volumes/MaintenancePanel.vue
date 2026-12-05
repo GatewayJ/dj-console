@@ -11,11 +11,11 @@ import Metrics from "../components/Metrics.vue";
 const props = defineProps({ data: Object, volume: String });
 const emit = defineEmits(["action", "directory"]);
 const trash = ref(false);
-const { data: stats, error } = useResource(
-  () => trash.value,
-  (open, signal) =>
-    open
-      ? api(volumeURL(props.volume) + "/trash-status", undefined, signal)
+const { data: stats, error, refresh } = useResource(
+  () => trash.value && props.volume,
+  (volume, signal) =>
+    volume
+      ? api(volumeURL(volume) + "/trash-status", undefined, signal)
       : null,
 );
 const items = computed(() => [
@@ -74,7 +74,6 @@ const storageTasks = [
               {{ data.features.TrashDays ? "关闭回收站" : "启用回收站" }}
             </button>
           </div>
-          <LastRun :job="latest('enable-trash', 'disable-trash')" />
         </template>
         <template v-else-if="op === 'enable-acl'">
           <FeatureState :enabled="data.features?.EnableACL ?? null" />
@@ -116,17 +115,23 @@ const storageTasks = [
     <LastRun :job="latest('destroy')" />
   </section>
   <Modal v-if="trash" title="回收站" @close="trash = false">
-    <p v-if="error" class="error">{{ error }}</p>
+    <template v-if="error">
+      <p class="error" role="alert">{{ error }}</p>
+      <button @click="refresh">重新读取统计</button>
+    </template>
     <template v-else-if="stats">
+      <FeatureState :enabled="stats.TrashDays > 0" :detail="stats.TrashDays ? '保留 ' + stats.TrashDays + ' 天' : ''" />
       <Metrics
         :rows="[
           ['文件数', stats.TrashFileCount],
           ['占用空间', bytes(stats.TrashFileSize)],
         ]"
       />
-      <button @click="emit('directory', '/.trash')">浏览小时目录</button>
     </template>
     <p v-else>正在读取…</p>
-    <div class="bar"><button @click="trash = false">关闭</button></div>
+    <div class="bar">
+      <button v-if="error || stats" @click="emit('directory', '/.trash')">浏览小时目录</button>
+      <button @click="trash = false">关闭</button>
+    </div>
   </Modal>
 </template>

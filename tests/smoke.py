@@ -232,6 +232,18 @@ def smoke():
             assert password not in json.dumps(view("connection"))
             assert view("status")["Setting"]["Name"] == a
             if not os.environ.get("JUICEFS_PREVIOUS_BIN"):
+                API("http://"+addr).call("schema/node/rows?volume="+a,code=401)
+                catalog_page = admin.call("schema/console-catalog/rows")
+                assert catalog_page["Table"] == "catalog" and catalog_page["Columns"] == ["key","part","payload"]
+                for table_id, model in tables.items():
+                    page = admin.call(f"schema/{table_id}/rows?volume={a}")
+                    assert page["Schema"] == "public" and page["Table"] == "jfs_"+table_id
+                    assert page["Columns"] == [f[0] for f in model["fields"]]
+                admin.call("schema/unknown/rows?volume="+a,code=404)
+                admin.call("schema/node/rows?volume=unknown",code=404)
+                admin.call("schema/node/rows?volume="+a+"&offset=-1",code=400)
+                from table_cells import exercise as check_cells
+                check_cells(admin, API("http://"+addr), a, pgdir, d, pgport)
                 from capabilities import exercise
                 exercise(admin,a,CLI)
                 if os.environ.get("JUICEFS_TEST_NATIVE"):
@@ -271,7 +283,22 @@ def smoke():
             for kind in ("access","default"):
                 admin.operation(a,"acl-set",Path="/shared",Kind=kind,Rule=rule)
                 assert view("acl?path=/shared&kind="+kind)["rule"]==rule
-            assert isinstance(view("trash-status")["TrashFileCount"],int)
+            stats = view("trash-status")
+            assert isinstance(stats["TrashFileCount"], int)
+            if not os.environ.get("JUICEFS_PREVIOUS_BIN"):
+                # A delayed slice reproduces the SDK read-only transaction failure on PostgreSQL.
+                sql = [str(pgdir/"psql"), "-XAtq", "-v", "ON_ERROR_STOP=1", "-h", d,
+                       "-p", str(pgport), "-U", "tester", "-d", "postgres", "-c"]
+                fixture_id = 9000000000
+                subprocess.run(sql + [f"INSERT INTO jfs_delslices(chunkid, deleted, slices) VALUES ({fixture_id}, extract(epoch FROM now())::bigint, int8send({fixture_id}) || int4send(4096))"], check=True)
+                try:
+                    result = view("trash-status")
+                    assert result["TrashDays"] == 3
+                    assert result["TrashSliceCount"] == stats["TrashSliceCount"] + 1
+                    assert result["TrashSliceSize"] == stats["TrashSliceSize"] + 4096
+                    assert view("trash-status") == result
+                finally:
+                    subprocess.run(sql + [f"DELETE FROM jfs_delslices WHERE chunkid = {fixture_id}"], check=True)
             for op in ("fsck","gc","backup"):
                 result=admin.operation(a,op)
             backup=result["ID"]
@@ -289,15 +316,17 @@ def smoke():
             if not os.environ.get("JUICEFS_PREVIOUS_BIN"):
                 features = view("features")
                 assert features["ChangeLog"] and features["EnableACL"] and features["TrashDays"] == 3
-                for action, key, expected, args in (
+                for action, key, expected, action_args in (
                     ("disable-changelog", "ChangeLog", False, {"Confirm":a}),
                     ("enable-account-quota", "UserGroupQuota", True, {"Confirm":a}),
                     ("disable-account-quota", "UserGroupQuota", False, {"Confirm":a}),
                     ("disable-trash", "TrashDays", 0, {"Confirm":a}),
                     ("enable-trash", "TrashDays", 2, {"TrashDays":2}),
                 ):
-                    admin.operation(a, action, **args)
+                    admin.operation(a, action, **action_args)
                     assert view("features")[key] == expected, action
+                    if key == "TrashDays":
+                        assert view("trash-status")["TrashDays"] == expected
                 changes = admin.call("jobs?volume="+a+"&group=changes")
                 assert changes[0]["Action"] == "disable-changelog"
                 latest = admin.call("jobs?volume="+a+"&group=latest")

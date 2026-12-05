@@ -1,4 +1,5 @@
 <script setup>
+import ReportButton from "./ReportButton.vue";
 import FeatureState from "./FeatureState.vue";
 import DataTable from "../components/DataTable.vue";
 import { ops, states } from "./labels.js";
@@ -81,12 +82,7 @@ const headers = {
         </span>
       </td>
       <td>
-        <details v-if="tab === 'jobs'">
-          <summary>查看</summary>
-          <pre>{{ j.Detail || states[j.State] }}</pre>
-        </details>
-        <pre v-else-if="tab === 'changes'">{{ j.Detail }}</pre>
-        <template v-else>{{ j.Detail }}</template>
+        <ReportButton :job="j" />
         <div
           v-if="j.State === 'succeeded' && j.Action === 'backup'"
           class="actions"

@@ -29,6 +29,8 @@ func (s *server) registerDeployment(mux *http.ServeMux) {
 			"volumeDatabase":  schemaDatabaseName(s.createDefaults.MetaURL),
 		})
 	}))
+	mux.HandleFunc("POST /api/schema/{table}/cell", s.require(s.previewCell))
+	mux.HandleFunc("GET /api/schema/{table}/rows", s.require(s.previewTable))
 	mux.HandleFunc("GET /api/config", s.require(s.showConfig))
 	mux.HandleFunc("POST /api/config", s.require(s.applyConfig))
 	mux.HandleFunc("POST /api/config/reload", s.require(s.applyConfig))

@@ -78,7 +78,7 @@ onBeforeUnmount(() => {
   <header>
     <div class="brand">
       <span class="mark" aria-hidden="true">J</span>
-      JuiceFS
+      DriveJFS
       <span class="brand-sub">管理控制台</span>
     </div>
     <nav id="global-nav" aria-label="控制台导航">

@@ -446,7 +446,13 @@
                     "TrashDays": {"type": "integer"},
                     "EnableACL": {"type": "boolean"},
                     "ChangeLog": {"type": "boolean"},
-                    "UserGroupQuota": {"type": "boolean"}
+                    "UserGroupQuota": {"type": "boolean"},
+                    "Capacity": {"type": "integer", "description": "卷容量上限（字节）"},
+                    "Inodes": {"type": "integer"},
+                    "UploadLimit": {"type": "integer", "description": "上传限速（Mbps）"},
+                    "DownloadLimit": {"type": "integer", "description": "下载限速（Mbps）"},
+                    "MinClientVersion": {"type": "string"},
+                    "MaxClientVersion": {"type": "string"}
                   }
                 }
               }

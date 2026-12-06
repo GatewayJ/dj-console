@@ -1,4 +1,16 @@
 import { ops } from "./labels.js";
+export function volumeSettingsValues(setting) {
+  return {
+    Capacity: setting.Capacity / 2 ** 30,
+    Inodes: setting.Inodes,
+    TrashDays: setting.TrashDays,
+    UploadLimit: setting.UploadLimit,
+    DownloadLimit: setting.DownloadLimit,
+    MinVersion: setting.MinClientVersion,
+    MaxVersion: setting.MaxClientVersion,
+  };
+}
+
 export function actionSpec(op, preset, volume, directory) {
   const fields = [];
   const dir = directory === "/" ? "" : directory;
@@ -128,7 +140,7 @@ export function actionSpec(op, preset, volume, directory) {
       num("Capacity", "容量上限（GiB）"),
       num("Inodes", "inode 上限"),
     );
-  if (op === "settings")
+  if (op === "settings") {
     fields.push(
       num("Capacity", "卷容量上限（GiB）"),
       num("Inodes", "inode 上限"),
@@ -138,6 +150,8 @@ export function actionSpec(op, preset, volume, directory) {
       { name: "MinVersion", label: "最低客户端版本", required: false },
       { name: "MaxVersion", label: "最高客户端版本", required: false },
     );
+    for (const field of fields) field.value = preset[field.name];
+  }
   if (op === "enable-trash")
     fields.push({
       name: "TrashDays",
@@ -203,7 +217,7 @@ export function actionSpec(op, preset, volume, directory) {
         : op === "rename"
           ? "目标路径存在时按 POSIX 重命名规则替换目标。"
           : op === "settings"
-            ? "只填写要修改的项目，容量和限速填写 0 表示无限制，保留天数填写 0 将关闭回收站。"
+            ? "只提交修改过的项目。容量、inode 上限和限速填 0 表示无限制，回收站保留天数填 0 表示关闭。"
             : op === "verify-backup"
               ? "在独立的临时数据库中导入这份元数据，并检查是否可读取。"
               : "目标文件系统 · " + volume;
@@ -227,6 +241,13 @@ export function actionPayload(op, preset, data) {
   ]) {
     if (data[k] === "") delete data[k];
     else if (k in data) data[k] = Number(data[k]);
+  }
+  if (op === "settings") {
+    const changes = Object.entries(data).filter(
+      ([name, value]) => value !== "" && value !== preset[name],
+    );
+    if (!changes.length) throw new Error("请修改至少一项卷设置");
+    return { Op: op, ...Object.fromEntries(changes) };
   }
   for (const key of ["Preserve", "CreateParents", "QuotaStrict"]) {
     if (key in data) {

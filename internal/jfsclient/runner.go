@@ -215,6 +215,9 @@ func (s *Runner) Observation(ctx context.Context, p filesystem.Profile, args ...
 type VolumeFeatures struct {
 	EnableACL, ChangeLog, UserGroupQuota bool
 	TrashDays                            int
+	Capacity, Inodes                     uint64
+	UploadLimit, DownloadLimit           int64
+	MinClientVersion, MaxClientVersion   string
 }
 
 type Setting struct {

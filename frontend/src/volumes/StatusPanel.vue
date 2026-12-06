@@ -1,10 +1,31 @@
 <script setup>
-import { computed } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
+import { api, volumeURL } from "../api.js";
+import { volumeSettingsValues } from "./actions.js";
 import { bytes } from "../format.js";
 import Metrics from "../components/Metrics.vue";
 import DataTable from "../components/DataTable.vue";
 const props = defineProps({ data: Object });
-defineEmits(["action"]);
+const emit = defineEmits(["action"]);
+const loadingSettings = ref(false);
+const settingsError = ref("");
+const controller = new AbortController();
+onBeforeUnmount(() => controller.abort());
+async function editSettings() {
+  if (loadingSettings.value) return;
+  const name = props.data.Setting.Name;
+  settingsError.value = "";
+  loadingSettings.value = true;
+  try {
+    const settings = await api.get(volumeURL(name) + "/features", controller.signal);
+    if (!controller.signal.aborted && props.data.Setting.Name === name)
+      emit("action", "settings", volumeSettingsValues(settings));
+  } catch (err) {
+    if (!controller.signal.aborted) settingsError.value = err.message;
+  } finally {
+    loadingSettings.value = false;
+  }
+}
 const rows = computed(() => {
   const c = props.data.Setting;
   return [
@@ -37,6 +58,9 @@ const rows = computed(() => {
   <section class="panel">
     <h2>卷配置</h2>
     <DataTable :headers="['配置项', '当前值']" :rows="rows" />
-    <button @click="$emit('action', 'settings')">修改卷设置</button>
+    <button :disabled="loadingSettings" @click="editSettings">
+      {{ loadingSettings ? "正在读取卷设置…" : "修改卷设置" }}
+    </button>
+    <p v-if="settingsError" class="error" role="alert">{{ settingsError }}</p>
   </section>
 </template>

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  volumeSettingsValues,
   actionSpec,
   actionPayload,
   resultTab,
@@ -36,6 +37,24 @@ test("action forms preserve numeric zero, optional limits, and confirmation fiel
     "jobs",
   ]);
 });
+test("volume settings display all current limits and submit only changed fields", () => {
+  const current = volumeSettingsValues({
+    Capacity: 11 * 2 ** 30, Inodes: 0, TrashDays: 3,
+    UploadLimit: 0, DownloadLimit: 24,
+    MinClientVersion: "1.3.0", MaxClientVersion: "",
+  });
+  const fields = actionSpec("settings", current, "demo", "/").fields;
+  const values = Object.fromEntries(fields.map(({ name, value }) => [name, value]));
+  assert.deepEqual(values, {
+    Capacity: 11, Inodes: 0, TrashDays: 3, UploadLimit: 0, DownloadLimit: 24,
+    MinVersion: "1.3.0", MaxVersion: "",
+  });
+  assert.throws(() => actionPayload("settings", current, { ...values, Capacity: "11" }));
+  assert.deepEqual(actionPayload("settings", current, {
+    ...values, TrashDays: "0", MaxVersion: "1.5.0",
+  }), { Op: "settings", TrashDays: 0, MaxVersion: "1.5.0" });
+});
+
 test("both diagram layouts include the catalog and anchor every metadata relationship", () => {
   const model = JSON.parse(
     readFileSync(

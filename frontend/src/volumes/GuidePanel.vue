@@ -29,6 +29,10 @@ const index = ref(0);
           <td>{{ label }}</td>
           <td>{{ value }}</td>
         </tr>
+        <tr v-if="data.MountAccess">
+          <td>挂载账号权限</td>
+          <td>{{ data.MountAccess === "read-only" ? "只读文件" : "读写文件" }}{{ data.DirectoryQuota ? "，可管理目录配额" : "" }}。整卷配额由管理员管理。</td>
+        </tr>
         <tr>
           <td>挂载密码</td>
           <td>

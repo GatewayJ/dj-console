@@ -132,7 +132,7 @@ function connected(name, tab) {
   >
     <div class="form" v-if="modal === 'new'">
       <button @click="modal = 'format'">
-        初始化 PostgreSQL / Redis + S3 卷
+        初始化 PostgreSQL + S3 卷
       </button>
       <button @click="modal = 'attach'">接入已有 JuiceFS 卷</button>
       <button @click="modal = ''">关闭</button>

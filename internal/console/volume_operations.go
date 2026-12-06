@@ -17,6 +17,16 @@ func (s *server) execute(ctx context.Context, p filesystem.Profile, id string, a
 			return "", err
 		}
 	}
+	// Interactive mounts and externally accessible services use the issued mount identity.
+	switch a.Op {
+	case "format", "service-start", "service-stop", "server-mount", "server-umount", "debug", "profile", "stats", "bench", "mount-info", "path-compact", "cache-check", "cache-warm", "cache-evict":
+	default:
+		var err error
+		p, err = s.ownerProfile(p)
+		if err != nil {
+			return "", err
+		}
+	}
 	// An offline restore drill uses only the saved metadata.
 	if a.Op != "verify-backup" && a.Op != "recover" && a.Op != "service-stop" {
 		if _, e := s.runtime.SDK(ctx, p, jfsclient.Request{Operation: "status"}); e != nil {

@@ -9,7 +9,14 @@ import (
 	"juicefs-console/internal/volumename"
 )
 
+const (
+	MountReadOnly  = "read-only"
+	MountReadWrite = "read-write"
+)
+
 type Profile struct {
+	MountAccess     string      `json:"mount_access,omitempty"`
+	DirectoryQuota  bool        `json:"directory_quota,omitempty"`
 	BucketClaim     string      `json:"bucket_claim,omitempty"`
 	ScopedS3        bool        `json:"scoped_s3,omitempty"`
 	Independent     bool        `json:"independent,omitempty"`
@@ -25,7 +32,10 @@ type Profile struct {
 	AccessKeyEnv    string      `json:"access_key_env,omitempty"`
 	SecretKeyEnv    string      `json:"secret_key_env,omitempty"`
 }
-type Credentials struct{ Password, AccessKey, SecretKey string }
+type Credentials struct {
+	Password, AccessKey, SecretKey string
+	WriterSecret                   string `json:",omitempty"`
+}
 
 func EndpointID(u *url.URL) string {
 	return u.Scheme + "://" + strings.ToLower(u.Host) + u.EscapedPath() + "?" + u.Query().Get("search_path")

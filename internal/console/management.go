@@ -73,6 +73,9 @@ func (s *server) manageVolume(ctx context.Context, p filesystem.Profile, id stri
 		if a.TargetVolume != "" && a.TargetVolume != p.Name {
 			var err error
 			dest, err = s.lookup(a.TargetVolume)
+			if err == nil {
+				dest, err = s.ownerProfile(dest)
+			}
 			if err != nil {
 				return "", err
 			}
@@ -100,7 +103,11 @@ func (s *server) manageVolume(ctx context.Context, p filesystem.Profile, id stri
 		if err != nil || len(entries) > 0 {
 			return "", errors.New("挂载点必须是现有空目录")
 		}
-		return s.runtime.Command(ctx, p, a.Op, "mount", "-d", p.MetaURL, resolved)
+		args := []string{"mount", "-d"}
+		if p.MountAccess == filesystem.MountReadOnly {
+			args = append(args, "--read-only")
+		}
+		return s.runtime.Command(ctx, p, a.Op, append(args, p.MetaURL, resolved)...)
 	case "bench", "mount-info", "path-compact", "server-umount", "stats", "profile", "debug", "cache-check", "cache-warm", "cache-evict":
 		return s.clientDiagnostic(ctx, p, id, a)
 	}

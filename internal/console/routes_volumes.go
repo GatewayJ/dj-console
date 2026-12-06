@@ -33,11 +33,7 @@ func (s *server) registerVolumes(mux *http.ServeMux) {
 		for _, e := range p.Endpoints {
 			options = append(options, option{e.Name, e.Endpoint})
 		}
-		mode := "shared"
-		if p.OffersIndependentAccounts() {
-			mode = "independent"
-		}
-		respond(w, 200, map[string]any{"AccountMode": mode, "MetaURL": p.MetaURL, "Password": p.MetaPassword, "Endpoints": options, "NamePattern": volumename.Pattern, "NameRule": volumename.Rule})
+		respond(w, 200, map[string]any{"CanCreate": p.OffersIndependentAccounts(), "Endpoints": options, "NamePattern": volumename.Pattern, "NameRule": volumename.Rule})
 	}))
 	mux.HandleFunc("POST /api/mount-password-preview", s.require(func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Name string }

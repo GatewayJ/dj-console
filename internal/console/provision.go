@@ -8,11 +8,16 @@ import (
 	"strings"
 
 	"juicefs-console/internal/filesystem"
+	"juicefs-console/internal/postgres"
 	"juicefs-console/internal/postgres/pgschema"
 	"juicefs-console/internal/rustfsiam"
 )
 
 func (s *server) formatVolume(ctx context.Context, p filesystem.Profile) error {
+	owner, err := s.ownerProfile(p)
+	if err != nil {
+		return err
+	}
 	if p.SchemaClaim != "" {
 		addr, pw := p.MetaURL, p.Auth.Password
 		var role *pgschema.MountRole
@@ -27,7 +32,7 @@ func (s *server) formatVolume(ctx context.Context, p filesystem.Profile) error {
 				return errors.New("卷与签发服务配置不匹配")
 			}
 			service := s.stateConfig.Login()
-			role = &pgschema.MountRole{Name: saved.User.Username(), Password: pw, Service: service}
+			role = &pgschema.MountRole{Name: saved.User.Username(), Password: pw, Service: service, Managed: p.MountAccess != ""}
 		}
 		if err := pgschema.Ensure(ctx, addr, p.Name, pw, p.SchemaClaim, role); err != nil {
 			return err
@@ -49,13 +54,22 @@ func (s *server) formatVolume(ctx context.Context, p filesystem.Profile) error {
 			return err
 		}
 		if p.ScopedS3 {
-			if err := rustfsiam.Ensure(ctx, p.Bucket, p.Name, p.BucketClaim, os.Getenv("AWS_REGION"), admin, account); err != nil {
+			if err := rustfsiam.Ensure(ctx, p.Bucket, p.Name, p.BucketClaim, os.Getenv("AWS_REGION"), admin, account, p.MountAccess == filesystem.MountReadOnly); err != nil {
 				return err
+			}
+			if p.MountAccess == filesystem.MountReadOnly {
+				writer := rustfsiam.Account{AccessKey: owner.Auth.AccessKey, SecretKey: owner.Auth.SecretKey}
+				if err := rustfsiam.Ensure(ctx, p.Bucket, p.Name, p.BucketClaim, os.Getenv("AWS_REGION"), admin, writer, false); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	if _, e := s.runtime.Command(ctx, p, "format", "format", "--no-update", "--storage", p.Storage, "--bucket", p.Bucket, p.MetaURL, p.Name); e != nil {
+	if _, e := s.runtime.Command(ctx, owner, "format", "format", "--no-update", "--storage", p.Storage, "--bucket", p.Bucket, owner.MetaURL, p.Name); e != nil {
 		return e
+	}
+	if p.MountAccess != "" {
+		return pgschema.GrantMountAccess(ctx, postgres.Login{URL: owner.MetaURL, Password: owner.Auth.Password}, p.Name, p.SchemaClaim, p.MountAccess == filesystem.MountReadWrite, p.DirectoryQuota)
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -111,5 +112,25 @@ func (s *Runner) Sync(ctx context.Context, src, dst filesystem.Profile, source, 
 		args = append(args, u.String())
 	}
 	env = append(env, "META_PASSWORD=")
-	return s.command(ctx, src, "sync", env, append([]string{"sync", "--dirs", "--links", "--threads", "2"}, args...)...)
+	run := func(identity filesystem.Profile, from, to string) (string, error) {
+		return s.command(ctx, identity, "sync", env, "sync", "--dirs", "--links", "--threads", "2", from, to)
+	}
+	if dst.MountAccess != filesystem.MountReadOnly {
+		return run(src, args[0], args[1])
+	}
+	if src.MountAccess != filesystem.MountReadOnly || src.Name == dst.Name {
+		return run(dst, args[0], args[1])
+	}
+	// The AWS provider chain accepts one identity per process. For two distinct
+	// environment-backed volumes, each CLI process gets only its own bucket key.
+	stage, err := os.MkdirTemp("", "juicefs-sync-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(stage)
+	local := filepath.ToSlash(stage) + "/"
+	if _, err := run(src, args[0], local); err != nil {
+		return "", err
+	}
+	return run(dst, local, args[1])
 }

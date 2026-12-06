@@ -49,6 +49,11 @@ func (s *server) transferFile(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	req.TransferFile = f.Name()
 	if upload {
+		p, err = s.ownerProfile(p)
+		if err != nil {
+			problem(w, 422, err.Error())
+			return
+		}
 		// Transfers may outlive the normal JSON request deadline.
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Hour))
 		req.Operation = "upload"

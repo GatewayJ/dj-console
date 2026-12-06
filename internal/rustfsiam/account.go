@@ -33,8 +33,15 @@ type policy struct {
 	Statement []statement
 }
 
-func volumePolicy(bucket, volume string) policy {
+func volumePolicy(bucket, volume string, readOnly bool) policy {
 	arn := "arn:aws:s3:::" + bucket
+	if readOnly {
+		return policy{"2012-10-17", []statement{
+			{"Allow", []string{"s3:GetBucketLocation"}, []string{arn}, nil},
+			{"Allow", []string{"s3:ListBucket"}, []string{arn}, map[string]map[string][]string{"StringLike": {"s3:prefix": {volume + "/*"}}}},
+			{"Allow", []string{"s3:GetObject"}, []string{arn + "/" + volume + "/*"}, nil},
+		}}
+	}
 	return policy{"2012-10-17", []statement{
 		{"Allow", []string{"s3:GetBucketLocation"}, []string{arn}, nil},
 		{"Allow", []string{"s3:ListBucket", "s3:ListBucketMultipartUploads"}, []string{arn}, map[string]map[string][]string{"StringLike": {"s3:prefix": {volume + "/*"}}}},
@@ -68,7 +75,7 @@ func canonical(v any) any {
 	return v
 }
 
-func Ensure(ctx context.Context, bucketURL, volume, claim, region string, admin, child Account) error {
+func Ensure(ctx context.Context, bucketURL, volume, claim, region string, admin, child Account, readOnly bool) error {
 	u, e := url.Parse(bucketURL)
 	if e != nil {
 		return errors.New("RustFS 桶地址无效")
@@ -80,7 +87,7 @@ func Ensure(ctx context.Context, bucketURL, volume, claim, region string, admin,
 	if region == "" {
 		region = "us-east-1"
 	}
-	document := volumePolicy(bucket, volume)
+	document := volumePolicy(bucket, volume, readOnly)
 	marker := "juicefs-console:" + claim
 	// RustFS display names start with a letter and are limited to 32 ASCII characters.
 	label := "jfs-" + volume

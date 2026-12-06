@@ -89,3 +89,25 @@ func TestIndependentPasswordPreview(t *testing.T) {
 		t.Fatal("retry changed the existing password")
 	}
 }
+
+func TestNewVolumePermissionsAndRetry(t *testing.T) {
+	s := server{createDefaults: deployment.Defaults{MetaURL: "postgres://owner@db.example/data", Endpoints: []deployment.StorageEndpoint{{Endpoint: "https://s3.example", AccessKey: "test", SecretKey: "test"}}}}
+	in := externalInput{Name: "project", Mode: "format"}
+	p, _, err := s.prepareConnection(in)
+	if err != nil || p.MountAccess != filesystem.MountReadWrite || !p.Independent || p.DirectoryQuota {
+		t.Fatalf("unexpected default permissions: %v", err)
+	}
+	in.MountAccess = filesystem.MountReadOnly
+	in.DirectoryQuota = true
+	reader, _, err := s.prepareConnection(in)
+	if err != nil || !reader.DirectoryQuota || reader.Auth.WriterSecret == "" || reader.Auth.SecretKey == reader.Auth.WriterSecret {
+		t.Fatal("read-only volume must have separate object credentials and support independent quota delegation")
+	}
+	if _, err := s.resumeFormatLocked(&reader, p, ""); err == nil {
+		t.Fatal("changed permissions accepted on retry")
+	}
+	in.AccountMode = "shared"
+	if _, _, err := s.prepareConnection(in); err == nil {
+		t.Fatal("accepted shared account for restricted creation")
+	}
+}

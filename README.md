@@ -63,8 +63,8 @@ curl --cacert config/tls.crt https://localhost:19120/
 
 - **状态数据库**。使用专属数据库和账号，在配置指定的 schema 和表保存卷登记、加密凭证、任务、监控、恢复记录、备份和诊断包。状态账号需要创建并独占该 schema；业务卷账号无需连接该数据库。每张状态表同时运行一个 Console。
 - **对象存储**。在 `object_storage` 中按顺序填写一个或多个对象存储。每项直接填写 `endpoint`、`access_key` 和 `secret_key`，可选的 `name` 用作显示名称。地址示例为 `https://storage.example.com`。创建页面默认选中第一项，管理员可以选择其他项。服务端使用选中项的凭证在该地址创建 `jfs-<卷名>` 专属桶。升级时，将原 `access_key_env` 和 `secret_key_env` 指向的实际凭证分别填入新字段。
-- **主密码**。挂载使用表单中的元数据账号。默认使用 RustFS 为所选桶签发卷凭证。仅支持主密码和普通 S3 的部署可配置 `independent_accounts: false`，挂载会使用所选 S3 的配置凭证。
-- **独立密码**。使用部署指定的 PostgreSQL、RustFS。Console 复用 `postgres.console` 的账号和连接设置，在同一 PostgreSQL 实例的业务数据库中创建挂载账号。该服务账号需要 PostgreSQL 的 `CREATEROLE`、业务数据库的 `CREATE`，以及可转授的 `CONNECT`。独立账号获得自己 schema 的 `USAGE`、`CREATE` 和数据库的 `CONNECT`。在专用业务数据库检查其他业务 schema 和 `public` 的 `PUBLIC` 授权，新账号若能访问其他业务 schema，创建将终止。RustFS 服务账号可读写自己桶的卷前缀。在创建表单填写卷名后，可以查看生成的独立挂载密码；创建后可以在连接指南再次查看。卷名及所属租户支持 3 至 40 个小写字母、数字或连字符，首尾须为字母或数字。
+- **挂载权限**。新卷创建时可勾选「写入文件」和「管理目录配额」。默认允许读写文件，目录配额需要单独授权。只读挂载使用只读存储凭证。整卷容量、inode 上限和卷设置由 Console 管理账号修改。现有卷沿用创建时的权限。
+- **独立密码**。使用部署指定的 PostgreSQL、RustFS。Console 复用 `postgres.console` 的账号和连接设置，在同一 PostgreSQL 实例的业务数据库中创建挂载账号。该服务账号需要 PostgreSQL 的 `CREATEROLE`、业务数据库的 `CREATE`，以及可转授的 `CONNECT`。挂载账号获得数据库的 `CONNECT` 和专属 schema 的 `USAGE`。表由 Console 管理账号持有。在专用业务数据库检查其他业务 schema 和 `public` 的 `PUBLIC` 授权，新账号若能访问其他业务 schema，创建将终止。RustFS 服务账号只能访问自己桶的卷前缀，写权限由建卷选项决定。在创建表单填写卷名后，可以查看生成的独立挂载密码；创建后可以在连接指南再次查看。卷名及所属租户支持 3 至 40 个小写字母、数字或连字符，首尾须为字母或数字。
 - **从旧目录迁移**。停止旧服务，复制原有 `connections.key` 到配置指定的 `key_file`，将管理员密码填入配置文件。使用新二进制运行 `juicefs-console -config /etc/juicefs-console/console.json -juicefs /usr/local/bin/juicefs -import-state /var/lib/juicefs-console`，将旧登记、监控和制品一次性导入空表。以正常参数启动并验证后归档旧目录。备份 PostgreSQL 与独立保存的加密密钥。
 
 启动命令如下。
@@ -83,7 +83,7 @@ bin/juicefs-console -config /etc/juicefs-console/console.json -juicefs /usr/loca
 
 ## 管理文件系统
 
-- 在「创建文件系统」接入已有卷，或者使用已准备好的 PostgreSQL 或 Redis 元数据地址及 S3 桶初始化新卷。网页创建的卷自动保存到状态表。已有部署仍可使用可选的 `volumes` 登记静态卷。租户名称用于标记卷的归属。
+- 在「创建文件系统」接入已有卷，或者选择挂载账号权限，使用部署配置的 PostgreSQL 和 RustFS 初始化新卷。网页创建的卷自动保存到状态表。已有部署仍可使用可选的 `volumes` 登记静态卷。租户名称用于标记卷的归属。
 - 在「概况」「目录」「配额」「挂载客户端」查看卷和挂载状态，管理目录、UID/GID、POSIX 权限、ACL 和配额。目录页支持上传、下载、移动、克隆和删除。上传同名文件可选择保留或替换。SDK 访问文件系统时使用服务进程的 POSIX 身份。
 - 在「连接指南」查看当前卷的数据库地址、账号和密码，按执行位置复制挂载命令。个人电脑和 CSI 使用配置的公网或内网直连地址。服务器使用回环地址时，为 PostgreSQL 和对应的对象存储分别填写可达的 `client_endpoint`。客户端命令使用卷账号和原有 schema，通过 `--bucket` 或 CSI 的 `mountOptions` 选择同一个桶的访问地址。
 - 在「卷变更」按起始版本采样五秒，查看 JuiceFS 记录的元数据操作。卷需启用变更日志。

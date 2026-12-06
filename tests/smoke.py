@@ -217,7 +217,7 @@ def smoke():
             admin.call("login",{"Name":"owner","Password":admin_password})
             print("PASS live configuration, invalid edit rollback, conflict, disk reload, session renewal and complete ER columns")
             defaults = admin.call("create-defaults", {})
-            assert defaults["MetaURL"] == meta and defaults["Password"] == password
+            assert defaults["CanCreate"] and "Password" not in defaults
             assert [e["Endpoint"] for e in defaults["Endpoints"]] == endpoints
             assert "AccessKey" not in defaults and all(value not in json.dumps(defaults) for key in keys for value in key.values())
             conn = {"Name":a,"Tenant":"team-alpha","MetaURL":meta,"Password":password}

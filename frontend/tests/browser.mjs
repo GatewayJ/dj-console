@@ -37,16 +37,19 @@ try {
   await click("登录");
   await heading("文件系统");
   await click("创建文件系统");
-  await click("初始化 PostgreSQL / Redis + S3 卷", dialog);
+  await click("初始化 PostgreSQL + S3 卷", dialog);
   await dialog.getByLabel("JuiceFS 卷名").fill("preview-volume");
   await page.waitForFunction(() =>
     Boolean(document.querySelector('[name="MountPassword"]')?.value),
   );
-  await dialog.locator('[name="AccountMode"]').selectOption("shared");
-  assert.equal(
-    await dialog.getByLabel("META-URL", { exact: true }).inputValue(),
-    meta,
-  );
+  const write = dialog.getByLabel("写入文件");
+  const quota = dialog.getByLabel("管理目录配额");
+  assert.ok(await write.isChecked());
+  assert.equal(await quota.isChecked(), false);
+  await quota.check();
+  await write.uncheck();
+  assert.ok(await quota.isEnabled());
+  assert.ok(await quota.isChecked());
   await click("取消", dialog);
   await click("创建文件系统");
   await click("接入已有 JuiceFS 卷", dialog);

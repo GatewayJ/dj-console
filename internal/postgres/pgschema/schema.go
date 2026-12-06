@@ -40,6 +40,7 @@ func Address(base, volume string) (string, error) {
 type MountRole struct {
 	Name, Password string
 	Service        postgres.Login
+	Managed        bool
 }
 
 func RoleName(claim string) string { return "jfs_mount_" + strings.ToLower(claim) }

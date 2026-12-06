@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from "vue";
+import { ref, watch } from "vue";
 import { api, volumeURL } from "../api.js";
 import { useResource } from "../useResource.js";
 import SecretField from "../components/SecretField.vue";
@@ -20,7 +20,8 @@ const defaults = useResource(
     return {};
   },
 );
-const account = ref("shared"),
+const writable = ref(true),
+  directoryQuota = ref(false),
   name = ref(""),
   tenant = ref(""),
   meta = ref(""),
@@ -29,7 +30,7 @@ const account = ref("shared"),
   bucket = ref(""),
   ak = ref(""),
   sk = ref("");
-const own = computed(() => account.value === "independent");
+
 const error = ref(""),
   busy = ref(false),
   previewPassword = ref(""),
@@ -40,7 +41,7 @@ watch(defaults.data, (d) => {
   password.value = d.Password || "";
   bucket.value = d.bucket || "";
   endpoint.value = d.Endpoints?.[0]?.Endpoint || "";
-  account.value = d.AccountMode || "shared";
+
 });
 let cached;
 function preview(volume) {
@@ -54,11 +55,11 @@ function preview(volume) {
   return cached.request;
 }
 watch(
-  [name, own],
-  ([requested, independent], _, cleanup) => {
+  name,
+  (requested, _, cleanup) => {
     previewPassword.value = "";
     error.value = "";
-    if (!independent || !requested || !input.value?.validity.valid) return;
+    if (!isNew || !requested || !input.value?.validity.valid) return;
     let active = true;
     const timer = setTimeout(async () => {
       try {
@@ -85,10 +86,11 @@ async function submit() {
       Name: edit ? props.volume.Name : name.value,
       Tenant: edit ? props.volume.Tenant : tenant.value,
     };
-    if (isNew && defaults.data.value.AccountMode === "independent")
-      form.AccountMode = account.value;
-    if (own.value) form.PasswordTicket = (await preview(form.Name)).Ticket;
-    else Object.assign(form, { MetaURL: meta.value, Password: password.value });
+    if (isNew) {
+      form.PasswordTicket = (await preview(form.Name)).Ticket;
+      form.MountAccess = writable.value ? "read-write" : "read-only";
+      form.DirectoryQuota = directoryQuota.value;
+    } else Object.assign(form, { MetaURL: meta.value, Password: password.value });
     if (defaults.data.value.Endpoints?.length) form.Endpoint = endpoint.value;
     else if (isNew || defaults.data.value.canFormat)
       Object.assign(form, {
@@ -110,16 +112,15 @@ const d = defaults.data,
 <template>
   <p v-if="loadError" class="error">{{ loadError }}</p>
   <p v-else-if="!d">正在读取…</p>
+  <p v-else-if="isNew && !d.CanCreate" class="error">创建带挂载权限的卷需要配置 PostgreSQL 和 RustFS 独立账号签发。</p>
   <form v-else class="form" @submit.prevent="submit">
     <p class="muted">
       {{
-        own
-          ? "Console 自动生成挂载密码并创建专属桶，卷凭证只能读写本卷数据。"
-          : isNew
-            ? "使用填写的数据库账号。Console 按卷名创建 schema 和专属桶。"
-            : edit
-              ? "填写要保存的连接信息。"
-              : "卷名必须与元数据中的名称一致。"
+        isNew
+          ? "Console 为本卷创建独立挂载账号和对象存储桶。"
+          : edit
+            ? "填写要保存的连接信息。"
+            : "卷名必须与元数据中的名称一致。"
       }}
     </p>
     <template v-if="!edit">
@@ -146,17 +147,14 @@ const d = defaults.data,
         />
       </label>
     </template>
-    <label v-if="isNew && d.AccountMode === 'independent'">
-      挂载账号
-      <select name="AccountMode" v-model="account">
-        <option value="independent">
-          独立密码（专属 PostgreSQL 账号和 S3 权限）
-        </option>
-        <option value="shared">主密码（使用填写的连接凭证）</option>
-      </select>
-    </label>
+    <fieldset v-if="isNew" class="mount-permissions">
+      <legend>挂载账号权限</legend>
+      <label><input type="checkbox" name="WriteFiles" v-model="writable" /> 写入文件</label>
+      <label><input type="checkbox" name="DirectoryQuota" v-model="directoryQuota" /> 管理目录配额</label>
+      <p class="muted">挂载账号可以读取文件。整卷容量和 inode 上限由管理员设置。</p>
+    </fieldset>
     <SecretField
-      v-if="own"
+      v-if="isNew"
       label="独立挂载密码（META_PASSWORD）"
       name="MountPassword"
       v-model="previewPassword"
@@ -208,3 +206,10 @@ const d = defaults.data,
     </div>
   </form>
 </template>
+
+<style scoped>
+.mount-permissions { margin: 0; border: 1px solid var(--border, #cbd9d5); border-radius: 6px; padding: .75rem 1rem; }
+.mount-permissions label { display: flex; align-items: center; gap: .5rem; margin: .35rem 0; }
+.mount-permissions input { width: auto; min-height: 0; }
+.mount-permissions p { margin: .5rem 0 0; }
+</style>

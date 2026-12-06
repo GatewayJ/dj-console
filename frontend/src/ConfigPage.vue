@@ -84,7 +84,7 @@ async function apply(save) {
         <dt>postgres.metadata</dt>
         <dd>
           每个文件系统在这个数据库中使用独立的 schema
-          保存文件名、目录和权限。主密码模式使用这里的账号。
+          保存文件名、目录和权限。新建文件系统时使用这个数据库。
         </dd>
         <dt>object_storage</dt>
         <dd>

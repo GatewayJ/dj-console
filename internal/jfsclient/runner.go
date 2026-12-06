@@ -61,7 +61,12 @@ func childEnv(p filesystem.Profile) []string {
 			env = append(env, k+"="+os.Getenv(from))
 		}
 	}
-	for k, v := range map[string]string{"META_PASSWORD": p.Auth.Password, "ACCESS_KEY": p.Auth.AccessKey, "SECRET_KEY": p.Auth.SecretKey} {
+	ak, sk := "ACCESS_KEY", "SECRET_KEY"
+	// An empty S3 credential in the volume format selects the AWS provider chain.
+	if p.MountAccess == filesystem.MountReadOnly {
+		ak, sk = "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"
+	}
+	for k, v := range map[string]string{"META_PASSWORD": p.Auth.Password, ak: p.Auth.AccessKey, sk: p.Auth.SecretKey} {
 		if v != "" {
 			env = append(env, k+"="+v)
 		}

@@ -101,3 +101,21 @@ func TestGuideWorkspaceMountOptions(t *testing.T) {
 		t.Fatal("unexpected POSIX options on Windows")
 	}
 }
+
+func TestReadOnlyMountGuideCredentials(t *testing.T) {
+	p := filesystem.Profile{Name: "guide-test", MountAccess: filesystem.MountReadOnly, DirectoryQuota: true, MetaURL: "postgres://reader@db.example/work", Auth: filesystem.Credentials{Password: "mount-password", AccessKey: "reader-key", SecretKey: "reader-secret", WriterSecret: "server-only-secret"}}
+	guide := makeGuide(p, jfsclient.Storage{Kind: "s3", Address: "https://storage.example/volume"}, "juicefs", deployment.Defaults{})
+	for _, target := range guide.Targets {
+		text := target.Commands[0].Text
+		flag := "--read-only"
+		if target.Label == "Kubernetes CSI" {
+			flag = "ReadOnlyMany"
+		}
+		if !strings.Contains(text, flag) || !strings.Contains(text, "reader-secret") || strings.Contains(text, p.Auth.WriterSecret) {
+			t.Errorf("%s: wrong credentials or mount mode", target.Label)
+		}
+	}
+	if !guide.DirectoryQuota {
+		t.Error("missing delegated directory quota")
+	}
+}

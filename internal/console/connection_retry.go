@@ -34,6 +34,9 @@ func preserveConnection(p *filesystem.Profile, previous filesystem.Profile, uri 
 
 // Reuse the persisted resource claims and credentials when retrying a format job.
 func (s *server) resumeFormatLocked(p *filesystem.Profile, previous filesystem.Profile, ticket string) (string, error) {
+	if previous.MountAccess != p.MountAccess || previous.DirectoryQuota != p.DirectoryQuota {
+		return "", errors.New("已登记卷的挂载权限与本次提交不同")
+	}
 	if previous.ScopedS3 != p.ScopedS3 {
 		return "", errors.New("已登记的卷使用其他 S3 签发方式")
 	}

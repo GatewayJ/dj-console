@@ -76,7 +76,11 @@ func (m *Services) Start(ctx, lifetime context.Context, runner *Runner, p filesy
 	serviceCtx, cancel := context.WithCancel(lifetime)
 	svc := &localService{info: ServiceInfo{Kind: kind, Address: "http://" + addr, Username: "console", Password: rand.Text()}, stop: cancel, done: make(chan struct{})}
 	key := [2]string{p.Name, kind}
-	cmd := exec.CommandContext(serviceCtx, runner.CLI, "--no-agent", kind, "--metrics", "127.0.0.1:0", p.MetaURL, addr)
+	args := []string{"--no-agent", kind, "--metrics", "127.0.0.1:0"}
+	if p.MountAccess == filesystem.MountReadOnly {
+		args = append(args, "--read-only")
+	}
+	cmd := exec.CommandContext(serviceCtx, runner.CLI, append(args, p.MetaURL, addr)...)
 	cmd.Dir = work
 	cmd.Env = append(childEnv(p), "HOME="+work, "MINIO_BROWSER=off", "MINIO_CONFIG_DIR="+filepath.Join(work, "minio"), userVar+"="+svc.info.Username, passVar+"="+svc.info.Password)
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }

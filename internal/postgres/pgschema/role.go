@@ -56,15 +56,18 @@ func provisionRole(ctx context.Context, tx pgx.Tx, schema, marker string, role M
 		if _, e = tx.Exec(ctx, "GRANT CONNECT ON DATABASE "+pgx.Identifier{db}.Sanitize()+" TO "+ident); e != nil {
 			return e
 		}
-		if _, e = tx.Exec(ctx, "GRANT USAGE, CREATE ON SCHEMA "+ns+" TO "+ident); e != nil {
-			return e
+		// New restricted accounts get schema access only after the object grants are verified.
+		if !role.Managed {
+			if _, e = tx.Exec(ctx, "GRANT USAGE, CREATE ON SCHEMA "+ns+" TO "+ident); e != nil {
+				return e
+			}
 		}
 		if _, e = tx.Exec(ctx, "ALTER ROLE "+ident+" IN DATABASE "+pgx.Identifier{db}.Sanitize()+" SET search_path TO "+ns); e != nil {
 			return e
 		}
 	}
 	var clean bool
-	e := tx.QueryRow(ctx, `SELECT coalesce(shobj_description(r.oid,'pg_authid'),'')=$3 AND r.rolcanlogin AND NOT(r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls) AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid) AND NOT has_database_privilege(r.oid,current_database(),'CREATE') AND has_schema_privilege(r.oid,$2::text,'USAGE') AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname<>$2 AND nspname !~ '^pg_' AND nspname<>'information_schema' AND has_schema_privilege(r.oid,oid,'USAGE,CREATE')) FROM pg_roles r WHERE rolname=$1`, role.Name, schema, marker).Scan(&clean)
+	e := tx.QueryRow(ctx, `SELECT coalesce(shobj_description(r.oid,'pg_authid'),'')=$3 AND r.rolcanlogin AND NOT(r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls) AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid) AND NOT has_database_privilege(r.oid,current_database(),'CREATE') AND ($4 OR has_schema_privilege(r.oid,$2::text,'USAGE')) AND (NOT $4 OR NOT has_schema_privilege(r.oid,$2::text,'CREATE')) AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname<>$2 AND nspname !~ '^pg_' AND nspname<>'information_schema' AND has_schema_privilege(r.oid,oid,'USAGE,CREATE')) FROM pg_roles r WHERE rolname=$1`, role.Name, schema, marker, role.Managed).Scan(&clean)
 	if e != nil {
 		return e
 	}

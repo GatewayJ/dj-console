@@ -22,7 +22,7 @@ const text = computed({
   },
 });
 async function load() {
-  file.value = await api("/api/config");
+  file.value = await api.get("/api/config");
 }
 onMounted(() => load().catch((e) => (error.value = e.message)));
 async function apply(save) {
@@ -38,10 +38,9 @@ async function apply(save) {
   error.value = "";
   try {
     if (save) JSON.parse(text.value);
-    const result = await api(
-      save ? "/api/config" : "/api/config/reload",
-      save ? { Revision: draft.value.revision, Text: text.value } : {},
-    );
+    const result = save
+      ? await api.put("/api/config", { Revision: draft.value.revision, Text: text.value })
+      : await api.post("/api/config/reload", {});
     draft.value = null;
     if (result.reauth) {
       emit("reauth");

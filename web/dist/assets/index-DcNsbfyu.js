@@ -1,0 +1,1 @@
+import"./modulepreload-polyfill-B5Qt9EMX.js";const n="/assets/swagger-ui-bundle-COMH06dW.js",e=document.createElement("script");e.src=n;e.onload=()=>window.SwaggerUIBundle({dom_id:"#swagger-ui",url:"/swagger/openapi.json",validatorUrl:null,deepLinking:!0,docExpansion:"none",defaultModelsExpandDepth:-1});document.head.append(e);

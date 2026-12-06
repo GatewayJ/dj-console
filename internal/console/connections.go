@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"os"
 	"slices"
 	"time"
 
@@ -46,6 +47,9 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 	}
 	prev, exists := s.records.Connections[p.Name]
 	if in.Mode == "update" {
+		if !exists {
+			return "", os.ErrNotExist
+		}
 		if slices.Contains(s.services.Volumes(), p.Name) {
 			return "", errors.New("请先停止该卷的访问服务，再更新连接")
 		}

@@ -62,9 +62,8 @@ const { data: detail, error } = useResource(
   () => modal.value,
   async (kind, signal) => {
     const read = (path) =>
-      api(
+      api.get(
         volumeURL(props.volume) + path + encodeURIComponent(props.directory),
-        undefined,
         signal,
       );
     if (kind === "summary") {

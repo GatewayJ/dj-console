@@ -12,7 +12,7 @@ const raw = ref(false);
 const { data, error, pending, refresh } = useResource(
   () => start.value,
   async (offset, signal) => {
-    const page = await api(props.endpoint, {
+    const page = await api.post(props.endpoint, {
       Column: props.field, Key: props.record, Offset: offset, Version: revision,
     }, signal);
     if (!signal.aborted) revision = page.Version;

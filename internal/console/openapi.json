@@ -1,0 +1,1666 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "DriveJFS Console API",
+    "version": "1.0",
+    "description": "在控制台登录后，可在同一浏览器中调用管理接口。会话有效期为 8 小时。任务、历史采样和下载文件仅在当前服务进程中保留。JSON 请求上限为 16 KiB，保存配置的请求上限为 1 MiB。"
+  },
+  "tags": [{"name": "会话"}, {"name": "部署"}, {"name": "卷"}, {"name": "文件"}, {"name": "任务"}, {"name": "CLI"}],
+  "security": [{"adminSession": []}],
+  "paths": {
+    "/api/session": {
+      "post": {
+        "tags": ["会话"],
+        "summary": "登录并返回当前账号",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Identity"}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "403": {"$ref": "#/components/responses/E403"},
+          "415": {"$ref": "#/components/responses/E415"}
+        },
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Credentials"}}}
+        },
+        "security": []
+      },
+      "get": {
+        "tags": ["会话"],
+        "summary": "读取当前账号",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Identity"}}}
+          },
+          "401": {"$ref": "#/components/responses/E401"}
+        }
+      },
+      "delete": {
+        "tags": ["会话"],
+        "summary": "退出当前会话",
+        "responses": {
+          "204": {"description": "会话已结束"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "403": {"$ref": "#/components/responses/E403"}
+        }
+      }
+    },
+    "/api/config": {
+      "get": {
+        "tags": ["部署"],
+        "summary": "读取部署配置和版本",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Config"}}}
+          },
+          "401": {"$ref": "#/components/responses/E401"},
+          "500": {"$ref": "#/components/responses/E500"}
+        }
+      },
+      "put": {
+        "tags": ["部署"],
+        "summary": "替换配置并重新加载",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfigResult"}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "403": {"$ref": "#/components/responses/E403"},
+          "409": {"$ref": "#/components/responses/E409"},
+          "415": {"$ref": "#/components/responses/E415"},
+          "500": {"$ref": "#/components/responses/E500"}
+        },
+        "description": "Revision 使用读取配置时返回的 revision。账号或密码变更时，reauth 为 true。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["Revision", "Text"],
+                "properties": {"Revision": {"type": "string"}, "Text": {"type": "string"}}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/config/reload": {
+      "post": {
+        "tags": ["部署"],
+        "summary": "从磁盘重新加载配置",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfigResult"}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "403": {"$ref": "#/components/responses/E403"},
+          "409": {"$ref": "#/components/responses/E409"},
+          "415": {"$ref": "#/components/responses/E415"},
+          "500": {"$ref": "#/components/responses/E500"}
+        },
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {}}}}}
+      }
+    },
+    "/api/schema": {
+      "get": {
+        "tags": ["部署"],
+        "summary": "读取数据库关系图",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "consoleDatabase": {"type": "string"},
+                    "volumeDatabase": {"type": "string"},
+                    "catalog": {"type": "string"},
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "console": {"$ref": "#/components/schemas/Table"},
+                        "tables": {"type": "array", "items": {"$ref": "#/components/schemas/Table"}},
+                        "links": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/E401"}
+        }
+      }
+    },
+    "/api/schema/{table}/rows": {
+      "parameters": [{"name": "table", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["部署"],
+        "summary": "分页读取数据库记录",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TablePage"}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "422": {"$ref": "#/components/responses/E422"}
+        },
+        "parameters": [
+          {
+            "name": "volume",
+            "in": "query",
+            "required": false,
+            "schema": {"type": "string"},
+            "description": "查询卷数据库的表时必填。"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {"type": "integer", "minimum": 0, "maximum": 1000000, "default": 0, "multipleOf": 20}
+          }
+        ]
+      }
+    },
+    "/api/schema/{table}/cell": {
+      "parameters": [{"name": "table", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "post": {
+        "tags": ["部署"],
+        "summary": "按主键读取字段内容",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CellPage"}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "403": {"$ref": "#/components/responses/E403"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "409": {"$ref": "#/components/responses/E409"},
+          "415": {"$ref": "#/components/responses/E415"},
+          "422": {"$ref": "#/components/responses/E422"}
+        },
+        "parameters": [
+          {
+            "name": "volume",
+            "in": "query",
+            "required": false,
+            "schema": {"type": "string"},
+            "description": "查询卷数据库的表时必填。"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CellRequest"}}}
+        }
+      }
+    },
+    "/api/cli": {
+      "get": {
+        "tags": ["CLI"],
+        "summary": "列出当前 JuiceFS CLI 命令",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "Version": {"type": "string"},
+                    "Commands": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "Name": {"type": "string"},
+                          "Group": {"type": "string"},
+                          "Description": {"type": "string"},
+                          "Included": {"type": "boolean"}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/E401"},
+          "502": {"$ref": "#/components/responses/E502"}
+        }
+      }
+    },
+    "/api/cli/{command}": {
+      "parameters": [{"name": "command", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["CLI"],
+        "summary": "读取命令帮助",
+        "responses": {
+          "200": {"description": "成功", "content": {"application/json": {"schema": {"type": "string"}}}},
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"}
+        }
+      }
+    },
+    "/api/volumes": {
+      "get": {
+        "tags": ["卷"],
+        "summary": "列出登记的卷",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Volume"}}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/E401"}
+        }
+      },
+      "post": {
+        "tags": ["卷"],
+        "summary": "创建或接入文件系统",
+        "responses": {
+          "202": {
+            "description": "任务已受理",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JobReference"}}},
+            "headers": {"Location": {"description": "任务查询地址", "schema": {"type": "string"}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "403": {"$ref": "#/components/responses/E403"},
+          "415": {"$ref": "#/components/responses/E415"},
+          "201": {
+            "description": "已登记卷连接。id 为本次操作记录编号。",
+            "headers": {"Location": {"description": "已登记的卷连接地址", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JobReference"}}}
+          }
+        },
+        "description": "format 提交初始化任务，返回 202。对象存储地址可通过 GET /api/volume-defaults 查询，部署配置了多个地址时必须指定 Endpoint。使用响应头 Location 查询任务，State 为 succeeded 表示创建完成。attach 在验证元数据并完成登记后返回 201。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/VolumeInput"},
+              "examples": {
+                "create": {
+                  "summary": "创建独立账号的文件系统（默认）",
+                  "value": {"Mode": "format", "Name": "team-data", "Tenant": "team-alpha"}
+                },
+                "attach": {
+                  "summary": "接入已有卷",
+                  "value": {
+                    "Mode": "attach",
+                    "Name": "team-data",
+                    "Tenant": "team-alpha",
+                    "MetaURL": "postgres://user@db.example/metadata",
+                    "Password": "<password>"
+                  }
+                },
+                "shared": {
+                  "summary": "使用主账号创建文件系统",
+                  "value": {"Mode": "format", "Name": "team-data", "AccountMode": "shared"}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/volume-defaults": {
+      "get": {
+        "tags": ["卷"],
+        "summary": "读取建卷选项",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VolumeDefaults"}}}
+          },
+          "401": {"$ref": "#/components/responses/E401"}
+        }
+      }
+    },
+    "/api/mount-password-preview": {
+      "post": {
+        "tags": ["卷"],
+        "summary": "为指定卷生成挂载密码和凭据票据",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {"Ticket": {"type": "string"}, "Password": {"type": "string", "format": "password"}}
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "403": {"$ref": "#/components/responses/E403"},
+          "415": {"$ref": "#/components/responses/E415"}
+        },
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Identity"}}}
+        }
+      }
+    },
+    "/api/volumes/{name}/connection": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "put": {
+        "tags": ["卷"],
+        "summary": "更新已登记卷的连接",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JobReference"}}},
+            "headers": {"Location": {"description": "任务查询地址", "schema": {"type": "string"}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "403": {"$ref": "#/components/responses/E403"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "415": {"$ref": "#/components/responses/E415"}
+        },
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UpdateConnection"}}}
+        }
+      },
+      "get": {
+        "tags": ["卷"],
+        "summary": "读取卷连接和管理权限",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Connection"}}}
+          },
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "503": {"$ref": "#/components/responses/E503"}
+        }
+      }
+    },
+    "/api/volumes/{name}/mount-guide": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["卷"],
+        "summary": "读取卷挂载指南和账号",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Guide"}}}
+          },
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "422": {"$ref": "#/components/responses/E422"},
+          "502": {"$ref": "#/components/responses/E502"},
+          "503": {"$ref": "#/components/responses/E503"}
+        }
+      }
+    },
+    "/api/volumes/{name}/status": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["卷"],
+        "summary": "读取卷状态和挂载会话",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VolumeStatus"}}}
+          },
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "422": {"$ref": "#/components/responses/E422"},
+          "503": {"$ref": "#/components/responses/E503"}
+        }
+      }
+    },
+    "/api/volumes/{name}/features": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["卷"],
+        "summary": "读取卷功能设置",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "TrashDays": {"type": "integer"},
+                    "EnableACL": {"type": "boolean"},
+                    "ChangeLog": {"type": "boolean"},
+                    "UserGroupQuota": {"type": "boolean"}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "422": {"$ref": "#/components/responses/E422"},
+          "503": {"$ref": "#/components/responses/E503"}
+        }
+      }
+    },
+    "/api/volumes/{name}/services": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["卷"],
+        "summary": "列出卷的访问服务",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Service"}}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "503": {"$ref": "#/components/responses/E503"}
+        }
+      }
+    },
+    "/api/volumes/{name}/history": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["卷"],
+        "summary": "读取卷用量采样",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4}
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "503": {"$ref": "#/components/responses/E503"}
+        },
+        "description": "按时间倒序，每行依次为 Unix 时间（秒）、已用字节、已用 inode 和会话数量。最多 96 行。"
+      }
+    },
+    "/api/volumes/{name}/performance": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["卷"],
+        "summary": "读取 Prometheus 性能指标",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {"type": "boolean"},
+                    "values": {"type": "object", "additionalProperties": {"type": "number", "nullable": true}}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "502": {"$ref": "#/components/responses/E502"},
+          "503": {"$ref": "#/components/responses/E503"}
+        }
+      }
+    },
+    "/api/volumes/{name}/trash-status": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["卷"],
+        "summary": "读取回收站统计",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "TrashDays": {"type": "integer"},
+                    "TrashFileCount": {"type": "integer"},
+                    "TrashFileSize": {"type": "integer"},
+                    "PendingDeletedFileCount": {"type": "integer"},
+                    "PendingDeletedFileSize": {"type": "integer"},
+                    "TrashSliceCount": {"type": "integer"},
+                    "TrashSliceSize": {"type": "integer"},
+                    "PendingDeletedSliceCount": {"type": "integer"},
+                    "PendingDeletedSliceSize": {"type": "integer"}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "422": {"$ref": "#/components/responses/E422"},
+          "503": {"$ref": "#/components/responses/E503"}
+        }
+      }
+    },
+    "/api/volumes/{name}/session": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["卷"],
+        "summary": "读取挂载会话详情",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MountSession"}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "422": {"$ref": "#/components/responses/E422"},
+          "503": {"$ref": "#/components/responses/E503"}
+        },
+        "parameters": [{"name": "sid", "in": "query", "required": true, "schema": {"type": "integer", "minimum": 1}}]
+      }
+    },
+    "/api/volumes/{name}/quotas": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["卷"],
+        "summary": "按目录列出配额",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/DirectoryQuota"}}
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "422": {"$ref": "#/components/responses/E422"},
+          "503": {"$ref": "#/components/responses/E503"}
+        }
+      }
+    },
+    "/api/volumes/{name}/browse": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["文件"],
+        "summary": "分页读取目录",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "more": {"type": "boolean"},
+                    "entries": {"type": "array", "items": {"$ref": "#/components/schemas/FileEntry"}}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "422": {"$ref": "#/components/responses/E422"},
+          "503": {"$ref": "#/components/responses/E503"}
+        },
+        "description": "每页最多 100 项。",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {"type": "string", "default": "/"},
+            "description": "卷内绝对路径。"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {"type": "integer", "minimum": 0, "maximum": 1000000, "default": 0}
+          }
+        ]
+      }
+    },
+    "/api/volumes/{name}/summary": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["文件"],
+        "summary": "读取目录用量",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TreeSummary"}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "422": {"$ref": "#/components/responses/E422"},
+          "503": {"$ref": "#/components/responses/E503"}
+        },
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {"type": "string", "default": "/"},
+            "description": "卷内绝对路径。"
+          }
+        ]
+      }
+    },
+    "/api/volumes/{name}/acl": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["文件"],
+        "summary": "读取路径的 ACL",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"type": "object", "properties": {"rule": {"type": "string"}}}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "422": {"$ref": "#/components/responses/E422"},
+          "503": {"$ref": "#/components/responses/E503"}
+        },
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {"type": "string", "default": "/"},
+            "description": "卷内绝对路径。"
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": true,
+            "schema": {"type": "string", "enum": ["access", "default"]}
+          }
+        ]
+      }
+    },
+    "/api/volumes/{name}/file-query": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "post": {
+        "tags": ["文件"],
+        "summary": "查询文件属性、内容或 SDK 指标",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FileQueryResult"}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "403": {"$ref": "#/components/responses/E403"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "415": {"$ref": "#/components/responses/E415"},
+          "422": {"$ref": "#/components/responses/E422"},
+          "503": {"$ref": "#/components/responses/E503"}
+        },
+        "description": "Op 指定查询，Path 指定卷内绝对路径。range-read 需要 Options.Offset 和 Options.Length（1 至 8192 字节）。xattr-get 需要 Options.Attribute。",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FileQuery"}}}
+        }
+      }
+    },
+    "/api/volumes/{name}/files": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["文件"],
+        "summary": "下载文件",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "422": {"$ref": "#/components/responses/E422"},
+          "429": {"$ref": "#/components/responses/E429"},
+          "500": {"$ref": "#/components/responses/E500"}
+        },
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {"type": "string"},
+            "description": "卷内文件绝对路径。"
+          }
+        ]
+      },
+      "post": {
+        "tags": ["文件"],
+        "summary": "上传文件",
+        "responses": {
+          "201": {"description": "创建成功", "content": {"application/json": {"schema": {"type": "boolean"}}}},
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "403": {"$ref": "#/components/responses/E403"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "415": {"$ref": "#/components/responses/E415"},
+          "422": {"$ref": "#/components/responses/E422"},
+          "429": {"$ref": "#/components/responses/E429"},
+          "500": {"$ref": "#/components/responses/E500"}
+        },
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {"type": "string"},
+            "description": "卷内文件绝对路径。"
+          },
+          {
+            "name": "overwrite",
+            "in": "query",
+            "required": false,
+            "schema": {"type": "boolean", "default": false}
+          },
+          {
+            "name": "X-JuiceFS-Upload",
+            "in": "header",
+            "required": true,
+            "schema": {"type": "string", "enum": ["1"]}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}
+        }
+      }
+    },
+    "/api/jobs": {
+      "get": {
+        "tags": ["任务"],
+        "summary": "查询操作记录",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Job"}}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"}
+        },
+        "description": "按提交时间倒序，默认每页最多 100 条。latest 返回每种操作的最近记录。previous-scan 返回最近一次成功的 gc。",
+        "parameters": [
+          {"name": "volume", "in": "query", "required": false, "schema": {"type": "string"}},
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {"type": "string", "enum": ["latest", "previous-scan", "backups", "changes"]},
+            "description": "latest 和 previous-scan 需要指定 volume。"
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {"type": "string"},
+            "description": "使用前一页最后一条记录的 ID。"
+          }
+        ]
+      }
+    },
+    "/api/jobs/{id}": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["任务"],
+        "summary": "按编号读取任务状态和结果",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Job"}}}
+          },
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"}
+        }
+      }
+    },
+    "/api/volumes/{name}/jobs": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "post": {
+        "tags": ["任务"],
+        "summary": "提交卷管理任务",
+        "responses": {
+          "202": {
+            "description": "任务已受理",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JobReference"}}},
+            "headers": {"Location": {"description": "任务查询地址", "schema": {"type": "string"}}}
+          },
+          "400": {"$ref": "#/components/responses/E400"},
+          "401": {"$ref": "#/components/responses/E401"},
+          "403": {"$ref": "#/components/responses/E403"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "409": {"$ref": "#/components/responses/E409"},
+          "415": {"$ref": "#/components/responses/E415"}
+        },
+        "description": "Op 选择操作和对应参数。Confirm 使用卷名，remove 使用目标路径。任务完成后可通过 Location 读取结果。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/JobRequest"},
+              "example": {"Op": "mkdir", "Path": "/reports"}
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/artifact": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "tags": ["任务"],
+        "summary": "下载已完成任务的备份或诊断包",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}
+          },
+          "401": {"$ref": "#/components/responses/E401"},
+          "404": {"$ref": "#/components/responses/E404"},
+          "503": {"$ref": "#/components/responses/E503"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"adminSession": {"type": "apiKey", "in": "cookie", "name": "jfs_session"}},
+    "schemas": {
+      "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}},
+      "Identity": {"type": "object", "required": ["Name"], "properties": {"Name": {"type": "string"}}},
+      "Credentials": {
+        "type": "object",
+        "required": ["Name", "Password"],
+        "properties": {"Name": {"type": "string"}, "Password": {"type": "string", "format": "password"}}
+      },
+      "JobReference": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}},
+      "Job": {
+        "type": "object",
+        "required": ["ID", "Volume", "Action", "State"],
+        "properties": {
+          "ID": {"type": "string"},
+          "Volume": {"type": "string"},
+          "TargetVolume": {"type": "string"},
+          "Actor": {"type": "string"},
+          "Action": {"type": "string"},
+          "Path": {"type": "string"},
+          "Detail": {"type": "string"},
+          "Created": {"type": "integer"},
+          "Finished": {"type": "integer"},
+          "State": {"type": "string", "enum": ["running", "failed", "succeeded"]}
+        }
+      },
+      "Volume": {
+        "type": "object",
+        "required": ["Name", "Tenant", "Engine"],
+        "properties": {
+          "Name": {"type": "string"},
+          "Tenant": {"type": "string"},
+          "Engine": {"type": "string"},
+          "Destroying": {"type": "boolean"}
+        }
+      },
+      "Connection": {
+        "type": "object",
+        "properties": {
+          "meta": {"type": "string"},
+          "host": {"type": "string"},
+          "bucket": {"type": "string"},
+          "localMount": {"type": "string"},
+          "canEdit": {"type": "boolean"},
+          "canFormat": {"type": "boolean"},
+          "canRestore": {"type": "boolean"},
+          "canBenchBucket": {"type": "boolean"}
+        }
+      },
+      "UpdateConnection": {
+        "type": "object",
+        "required": ["Tenant", "MetaURL"],
+        "properties": {
+          "Tenant": {"type": "string"},
+          "MetaURL": {"type": "string"},
+          "Bucket": {"type": "string"},
+          "AccessKey": {"type": "string"},
+          "Password": {"type": "string", "format": "password"},
+          "SecretKey": {"type": "string", "format": "password"}
+        }
+      },
+      "VolumeInput": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["Name", "Tenant", "Mode", "MetaURL"],
+            "properties": {
+              "Name": {"type": "string"},
+              "Tenant": {"type": "string"},
+              "MetaURL": {"type": "string"},
+              "Mode": {"type": "string", "enum": ["attach"]},
+              "Password": {"type": "string", "format": "password"}
+            }
+          },
+          {
+            "type": "object",
+            "required": ["Name", "Mode"],
+            "properties": {
+              "Name": {"type": "string"},
+              "Tenant": {"type": "string"},
+              "Endpoint": {"type": "string"},
+              "PasswordTicket": {"type": "string", "description": "仅适用于独立账号，可使用密码预览接口返回的 Ticket。"},
+              "DirectoryQuota": {"type": "boolean", "description": "独立账号可授权管理目录配额，默认为 false。"},
+              "Mode": {"type": "string", "enum": ["format"]},
+              "MountAccess": {
+                "type": "string",
+                "enum": ["read-only", "read-write"],
+                "description": "仅适用于独立账号，默认为 read-write。"
+              },
+              "AccountMode": {
+                "type": "string",
+                "enum": ["independent", "shared"],
+                "default": "independent",
+                "description": "省略时使用 independent，为卷创建独立 PostgreSQL 挂载账号。shared 使用 postgres.metadata 配置的主账号和密码。两种模式均自动生成 MetaURL。可用模式见 GET /api/volume-defaults 返回的 AccountModes。"
+              }
+            }
+          }
+        ]
+      },
+      "VolumeDefaults": {
+        "type": "object",
+        "properties": {
+          "NamePattern": {"type": "string"},
+          "NameRule": {"type": "string"},
+          "CanCreate": {"type": "boolean"},
+          "Endpoints": {
+            "type": "array",
+            "items": {"type": "object", "properties": {"Name": {"type": "string"}, "Endpoint": {"type": "string"}}}
+          },
+          "AccountModes": {
+            "type": "array",
+            "items": {"type": "string", "enum": ["independent", "shared"]},
+            "description": "部署支持的建卷账号模式。"
+          }
+        }
+      },
+      "Guide": {
+        "type": "object",
+        "properties": {
+          "Account": {"type": "string"},
+          "MetaURL": {"type": "string"},
+          "Storage": {"type": "string"},
+          "ClientMetaURL": {"type": "string"},
+          "ClientStorage": {"type": "string"},
+          "MountAccess": {"type": "string"},
+          "CanEdit": {"type": "boolean"},
+          "DirectoryQuota": {"type": "boolean"},
+          "Password": {"type": "string", "format": "password"},
+          "Targets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "Label": {"type": "string"},
+                "Help": {"type": "string"},
+                "Commands": {
+                  "type": "array",
+                  "items": {"type": "object", "properties": {"Title": {"type": "string"}, "Text": {"type": "string"}}}
+                }
+              }
+            }
+          }
+        }
+      },
+      "JobRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["Op"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["backup"]},
+              "Path": {"type": "string"},
+              "BackupFormat": {"type": "string"},
+              "SkipTrash": {"type": "boolean"}
+            },
+            "title": "backup",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "BackupID"],
+            "properties": {"Op": {"type": "string", "enum": ["verify-backup"]}, "BackupID": {"type": "string"}},
+            "title": "verify-backup",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "BackupID", "TargetURL", "Bucket", "AccessKey", "SecretKey", "Confirm"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["recover"]},
+              "BackupID": {"type": "string"},
+              "TargetURL": {"type": "string"},
+              "TargetPassword": {"type": "string", "format": "password"},
+              "Bucket": {"type": "string"},
+              "AccessKey": {"type": "string"},
+              "SecretKey": {"type": "string", "format": "password"},
+              "Confirm": {"type": "string"}
+            },
+            "title": "recover",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "AccessKey", "SecretKey", "Confirm"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["rotate-storage"]},
+              "AccessKey": {"type": "string"},
+              "SecretKey": {"type": "string", "format": "password"},
+              "Confirm": {"type": "string"}
+            },
+            "title": "rotate-storage",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "UUID", "Confirm"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["destroy"]},
+              "UUID": {"type": "string"},
+              "Confirm": {"type": "string"}
+            },
+            "title": "destroy",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["settings"]},
+              "MinVersion": {"type": "string"},
+              "MaxVersion": {"type": "string"},
+              "Capacity": {"type": "integer"},
+              "Inodes": {"type": "integer"},
+              "TrashDays": {"type": "integer"},
+              "UploadLimit": {"type": "integer"},
+              "DownloadLimit": {"type": "integer"}
+            },
+            "title": "settings",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Path"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["quota-set"]},
+              "Path": {"type": "string"},
+              "Capacity": {"type": "integer"},
+              "Inodes": {"type": "integer"},
+              "Options": {"$ref": "#/components/schemas/FileOptions"}
+            },
+            "title": "quota-set",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Path"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["quota-check", "quota-repair"]},
+              "Path": {"type": "string"},
+              "Options": {"$ref": "#/components/schemas/FileOptions"}
+            },
+            "title": "quota-check / quota-repair",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Path"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["mkdir", "quota-delete", "tier-restore"]},
+              "Path": {"type": "string"}
+            },
+            "title": "mkdir / quota-delete / tier-restore",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Path", "UID", "GID"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["chown"]},
+              "Path": {"type": "string"},
+              "UID": {"type": "integer"},
+              "GID": {"type": "integer"}
+            },
+            "title": "chown",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Path", "Mode"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["chmod"]},
+              "Path": {"type": "string"},
+              "Mode": {"type": "string"}
+            },
+            "title": "chmod",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Path", "Kind", "Rule"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["acl-set"]},
+              "Path": {"type": "string"},
+              "Kind": {"type": "string"},
+              "Rule": {"type": "string"}
+            },
+            "title": "acl-set",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Path", "Destination"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["rename"]},
+              "Path": {"type": "string"},
+              "Destination": {"type": "string"}
+            },
+            "title": "rename",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Path", "Destination"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["clone"]},
+              "Path": {"type": "string"},
+              "Destination": {"type": "string"},
+              "Options": {"$ref": "#/components/schemas/FileOptions"}
+            },
+            "title": "clone",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Path", "Destination"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["sync"]},
+              "Path": {"type": "string"},
+              "Destination": {"type": "string"},
+              "TargetVolume": {"type": "string"}
+            },
+            "title": "sync",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Path", "Confirm"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["remove", "repair"]},
+              "Path": {"type": "string"},
+              "Confirm": {"type": "string"}
+            },
+            "title": "remove / repair",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Hour"],
+            "properties": {"Op": {"type": "string", "enum": ["restore"]}, "Hour": {"type": "string"}},
+            "title": "restore",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "TrashDays"],
+            "properties": {"Op": {"type": "string", "enum": ["enable-trash"]}, "TrashDays": {"type": "integer"}},
+            "title": "enable-trash",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Path", "Tier"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["tier-set"]},
+              "Path": {"type": "string"},
+              "Tier": {"type": "integer"}
+            },
+            "title": "tier-set",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Kind", "Tier"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["tier-config"]},
+              "Kind": {"type": "string"},
+              "Tier": {"type": "integer"}
+            },
+            "title": "tier-config",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Kind"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["account-quota"]},
+              "Kind": {"type": "string"},
+              "UID": {"type": "integer"},
+              "GID": {"type": "integer"},
+              "Capacity": {"type": "integer"},
+              "Inodes": {"type": "integer"}
+            },
+            "title": "account-quota",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["service-start", "service-stop", "objbench"]},
+              "Kind": {"type": "string"}
+            },
+            "title": "service-start / service-stop / objbench",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "SID", "Path"],
+            "properties": {
+              "Op": {
+                "type": "string",
+                "enum": ["mount-info", "bench", "path-compact", "cache-check", "cache-warm", "cache-evict"]
+              },
+              "SID": {"type": "integer"},
+              "Path": {"type": "string"}
+            },
+            "title": "mount-info / bench / path-compact / cache-check / cache-warm / cache-evict",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "SID"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["server-umount", "stats", "profile", "debug"]},
+              "SID": {"type": "integer"}
+            },
+            "title": "server-umount / stats / profile / debug",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op"],
+            "properties": {
+              "Op": {"type": "string", "enum": ["changelog"]},
+              "From": {"type": "string", "pattern": "^[0-9]+$"}
+            },
+            "title": "changelog",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Confirm"],
+            "properties": {
+              "Op": {
+                "type": "string",
+                "enum": [
+                  "disable-trash",
+                  "disable-account-quota",
+                  "disable-changelog",
+                  "enable-account-quota",
+                  "gc-delete",
+                  "compact",
+                  "enable-acl",
+                  "enable-changelog"
+                ]
+              },
+              "Confirm": {"type": "string"}
+            },
+            "title": "disable-trash / disable-account-quota / disable-changelog / enable-account-quota / gc-delete / compact / enable-acl / enable-changelog",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op", "Path"],
+            "properties": {
+              "Op": {
+                "type": "string",
+                "enum": [
+                  "sdk-cache-warm",
+                  "sdk-cache-evict",
+                  "mkdir-all",
+                  "create-file",
+                  "unlink",
+                  "rmdir",
+                  "link",
+                  "symlink",
+                  "lchown",
+                  "chtimes",
+                  "truncate",
+                  "range-write",
+                  "append",
+                  "xattr-set",
+                  "xattr-remove"
+                ]
+              },
+              "Path": {"type": "string"},
+              "Options": {"$ref": "#/components/schemas/FileOptions"}
+            },
+            "title": "sdk-cache-warm / sdk-cache-evict / mkdir-all / create-file / unlink / rmdir / link / symlink / lchown / chtimes / truncate / range-write / append / xattr-set / xattr-remove",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["Op"],
+            "properties": {"Op": {"type": "string", "enum": ["format", "fsck", "gc", "tier-list", "server-mount"]}},
+            "title": "format / fsck / gc / tier-list / server-mount",
+            "additionalProperties": false
+          }
+        ]
+      },
+      "FileOptions": {
+        "type": "object",
+        "properties": {
+          "Target": {"type": "string"},
+          "Attribute": {"type": "string"},
+          "Depth": {"type": "integer"},
+          "Entries": {"type": "integer"},
+          "Threads": {"type": "integer"},
+          "Offset": {"type": "integer"},
+          "Length": {"type": "integer"},
+          "UID": {"type": "integer"},
+          "GID": {"type": "integer"},
+          "XattrFlag": {"type": "integer"},
+          "Preserve": {"type": "boolean"},
+          "QuotaStrict": {"type": "boolean"},
+          "CreateParents": {"type": "boolean"},
+          "Recursive": {"type": "boolean"},
+          "Strict": {"type": "boolean"},
+          "Data": {"type": "string", "format": "byte", "description": "最多 8192 字节，使用 Base64 编码。"},
+          "AccessTime": {"type": "string", "format": "date-time"},
+          "ModifyTime": {"type": "string", "format": "date-time"}
+        }
+      },
+      "DirectoryQuota": {
+        "type": "object",
+        "properties": {
+          "MaxSpace": {"type": "integer"},
+          "MaxInodes": {"type": "integer"},
+          "UsedSpace": {"type": "integer"},
+          "UsedInodes": {"type": "integer"}
+        }
+      },
+      "TreeSummary": {
+        "type": "object",
+        "properties": {
+          "Path": {"type": "string"},
+          "Type": {"type": "integer"},
+          "Size": {"type": "integer"},
+          "Files": {"type": "integer"},
+          "Dirs": {"type": "integer"},
+          "Children": {"type": "array", "items": {"$ref": "#/components/schemas/TreeSummary"}, "nullable": true}
+        }
+      },
+      "MountSession": {
+        "type": "object",
+        "properties": {
+          "Version": {"type": "string"},
+          "HostName": {"type": "string"},
+          "MountPoint": {"type": "string"},
+          "Sid": {"type": "integer"},
+          "ProcessID": {"type": "integer"},
+          "Expire": {"type": "string", "format": "date-time"},
+          "MountTime": {"type": "string", "format": "date-time"},
+          "IPAddrs": {"type": "array", "items": {"type": "string"}, "nullable": true},
+          "Sustained": {"type": "array", "items": {"type": "integer"}, "nullable": true},
+          "Flocks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {"Type": {"type": "string"}, "Inode": {"type": "integer"}, "Owner": {"type": "integer"}}
+            },
+            "nullable": true
+          },
+          "Plocks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "Inode": {"type": "integer"},
+                "Owner": {"type": "integer"},
+                "Records": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "Type": {"type": "string"},
+                      "Pid": {"type": "integer"},
+                      "Start": {"type": "integer"},
+                      "End": {"type": "integer"}
+                    }
+                  }
+                }
+              }
+            },
+            "nullable": true
+          }
+        }
+      },
+      "VolumeStatus": {
+        "type": "object",
+        "properties": {
+          "Setting": {
+            "type": "object",
+            "properties": {
+              "Name": {"type": "string"},
+              "UUID": {"type": "string"},
+              "Storage": {"type": "string"},
+              "Bucket": {"type": "string"},
+              "StorageClass": {"type": "string"},
+              "Compression": {"type": "string"},
+              "EncryptAlgo": {"type": "string"},
+              "BlockSize": {"type": "integer"},
+              "Capacity": {"type": "integer"},
+              "Inodes": {"type": "integer"},
+              "TrashDays": {"type": "integer"},
+              "UploadLimit": {"type": "integer"},
+              "DownloadLimit": {"type": "integer"},
+              "EnableACL": {"type": "boolean"}
+            }
+          },
+          "Sessions": {"type": "array", "items": {"$ref": "#/components/schemas/MountSession"}, "nullable": true},
+          "Stat": {
+            "type": "object",
+            "properties": {
+              "UsedSpace": {"type": "integer"},
+              "AvailableSpace": {"type": "integer"},
+              "UsedInodes": {"type": "integer"},
+              "AvailableInodes": {"type": "integer"},
+              "Trash": {"type": "object", "nullable": true}
+            }
+          }
+        }
+      },
+      "Service": {
+        "type": "object",
+        "properties": {
+          "Kind": {"type": "string"},
+          "Address": {"type": "string"},
+          "Username": {"type": "string"},
+          "Password": {"type": "string", "format": "password"}
+        }
+      },
+      "FileEntry": {
+        "type": "object",
+        "properties": {
+          "Name": {"type": "string"},
+          "Mode": {"type": "string"},
+          "UID": {"type": "integer"},
+          "GID": {"type": "integer"},
+          "Size": {"type": "integer"},
+          "Directory": {"type": "boolean"},
+          "Modified": {"type": "string", "format": "date-time"}
+        }
+      },
+      "FileQuery": {
+        "type": "object",
+        "required": ["Op", "Path"],
+        "properties": {
+          "Path": {"type": "string"},
+          "Op": {
+            "type": "string",
+            "enum": [
+              "tree-summary",
+              "sdk-cache-check",
+              "stat",
+              "lstat",
+              "info",
+              "readlink",
+              "range-read",
+              "xattr-list",
+              "xattr-get",
+              "quota-get",
+              "sdk-metrics"
+            ]
+          },
+          "Options": {"$ref": "#/components/schemas/FileOptions"}
+        }
+      },
+      "FileQueryResult": {
+        "description": "类型由 Op 决定。readlink 和 xattr-get 返回字符串。range-read 返回 bytes 和 base64。xattr-list 与 sdk-metrics 返回列表。其他查询返回 SDK 对象。",
+        "anyOf": [{"type": "string"}, {"type": "array", "items": {}, "nullable": true}, {"type": "object"}]
+      },
+      "TablePage": {
+        "type": "object",
+        "properties": {
+          "Database": {"type": "string"},
+          "Schema": {"type": "string"},
+          "Table": {"type": "string"},
+          "More": {"type": "boolean"},
+          "Columns": {"type": "array", "items": {"type": "string"}},
+          "Types": {"type": "array", "items": {"type": "string"}},
+          "PrimaryKey": {"type": "array", "items": {"type": "string"}, "nullable": true},
+          "Rows": {
+            "type": "array",
+            "items": {"type": "array", "items": {"type": "string", "nullable": true}},
+            "nullable": true
+          }
+        }
+      },
+      "CellRequest": {
+        "type": "object",
+        "required": ["Column", "Key"],
+        "properties": {
+          "Column": {"type": "string"},
+          "Version": {"type": "string"},
+          "Offset": {"type": "integer"},
+          "Key": {"type": "object", "additionalProperties": {"type": "string"}}
+        }
+      },
+      "CellPage": {
+        "type": "object",
+        "properties": {
+          "Format": {"type": "string"},
+          "Value": {"type": "string"},
+          "Version": {"type": "string"},
+          "Unit": {"type": "string"},
+          "Pretty": {"type": "string"},
+          "Total": {"type": "integer"},
+          "Next": {"type": "integer"}
+        }
+      },
+      "Config": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string"},
+          "text": {"type": "string"},
+          "revision": {"type": "string"},
+          "activeRevision": {"type": "string"},
+          "catalog": {"type": "string"}
+        }
+      },
+      "ConfigResult": {"type": "object", "properties": {"revision": {"type": "string"}, "reauth": {"type": "boolean"}}},
+      "Table": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "area": {"type": "string"},
+          "about": {"type": "string"},
+          "fields": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}
+        }
+      }
+    },
+    "responses": {
+      "E400": {
+        "description": "请求参数无效",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "E401": {
+        "description": "需要登录或账号密码无效",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "E403": {
+        "description": "来源地址无效",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "E404": {
+        "description": "资源不存在",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "E409": {
+        "description": "资源状态冲突",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "E415": {
+        "description": "请求内容类型无效",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "E422": {
+        "description": "操作无法完成",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "E429": {
+        "description": "传输繁忙",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "E500": {
+        "description": "服务内部错误",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "E502": {
+        "description": "上游服务请求失败",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "E503": {
+        "description": "资源暂时无法读取",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      }
+    }
+  }
+}

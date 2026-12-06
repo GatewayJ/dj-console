@@ -17,7 +17,7 @@ const { data: previous, error, pending } = useResource(
   async (id, signal) => {
     if (!id) return null;
     const query = new URLSearchParams({ volume: props.job.Volume, group: "previous-scan", before: id });
-    const [job] = await api("/api/jobs?" + query, undefined, signal);
+    const [job] = await api.get("/api/jobs?" + query, signal);
     return job && { time: job.Created, stats: scanStats(job.Detail || "") };
   },
 );

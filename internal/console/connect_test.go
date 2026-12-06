@@ -112,3 +112,50 @@ func TestNewVolumePermissionsAndRetry(t *testing.T) {
 		t.Fatal("accepted shared account for restricted creation")
 	}
 }
+
+func TestFormatAccountMode(t *testing.T) {
+	endpoint := deployment.StorageEndpoint{Endpoint: "https://s3.example", AccessKey: "service", SecretKey: "storage-password"}
+	s := server{createDefaults: deployment.Defaults{MetaURL: "postgres://volume-owner@db.example/metadata", MetaPassword: "primary-password", Endpoints: []deployment.StorageEndpoint{endpoint}}}
+	for _, tc := range []struct {
+		mode        string
+		independent bool
+	}{
+		{"", true}, {"independent", true}, {"shared", false},
+	} {
+		p, u, err := s.prepareConnection(externalInput{Mode: "format", Name: "team-data", AccountMode: tc.mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Independent != tc.independent || u.Query().Get("search_path") != "jfs_team_data" || !p.ScopedS3 || p.Auth.AccessKey == endpoint.AccessKey || p.SchemaClaim == "" || p.BucketClaim == "" {
+			t.Errorf("incorrect volume registration for mode %q", tc.mode)
+		}
+		if tc.independent {
+			if u.User.Username() == "volume-owner" || p.Auth.Password == s.createDefaults.MetaPassword || p.Auth.Password == "" || p.MountAccess != filesystem.MountReadWrite {
+				t.Errorf("incorrect independent credentials for mode %q", tc.mode)
+			}
+		} else if u.User.Username() != "volume-owner" || p.Auth.Password != s.createDefaults.MetaPassword || p.MountAccess != "" {
+			t.Error("shared volume must use the configured metadata login")
+		}
+	}
+	for _, in := range []externalInput{
+		{Mode: "format", AccountMode: "unknown"}, {Mode: "format", AccountMode: "shared", MountAccess: "read-only"},
+		{Mode: "format", AccountMode: "shared", PasswordTicket: "ticket"}, {Mode: "format", AccountMode: "shared", DirectoryQuota: true},
+		{Mode: "attach", AccountMode: "independent"},
+	} {
+		in.Name = "team-data"
+		if _, _, err := s.prepareConnection(in); err == nil {
+			t.Errorf("accepted invalid options for %q", in.AccountMode)
+		}
+	}
+	enabled := false
+	s.createDefaults.IndependentAccounts = &enabled
+	in := externalInput{Mode: "format", Name: "team-data", AccountMode: "shared"}
+	p, _, err := s.prepareConnection(in)
+	if err != nil || p.ScopedS3 || p.Auth.AccessKey != endpoint.AccessKey || p.Auth.SecretKey != endpoint.SecretKey {
+		t.Fatal("shared volume did not use the configured storage account")
+	}
+	in.AccountMode = ""
+	if _, _, err = s.prepareConnection(in); err == nil {
+		t.Fatal("omitted mode must not implicitly select the primary account")
+	}
+}

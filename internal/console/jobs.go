@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
 	"juicefs-console/internal/filesystem"
 )
+
+var errJobBusy = errors.New("该卷已有任务运行")
 
 type job struct {
 	TargetVolume                                   string `json:"TargetVolume,omitempty"`
@@ -30,7 +33,7 @@ func (s *server) start(name string, a action) (string, error) {
 		return "", e
 	}
 	if s.busyLocked(name) {
-		return "", errors.New("该卷已有任务运行")
+		return "", errJobBusy
 	}
 	j := s.newJob(name, a)
 	if a.Op == "sync" && a.TargetVolume != "" && a.TargetVolume != name {
@@ -38,7 +41,7 @@ func (s *server) start(name string, a action) (string, error) {
 			return "", errors.New("目标卷不存在")
 		}
 		if s.busyLocked(a.TargetVolume) {
-			return "", errors.New("目标卷已有任务运行")
+			return "", fmt.Errorf("目标卷 %s: %w", a.TargetVolume, errJobBusy)
 		}
 		j.TargetVolume = a.TargetVolume
 	}
@@ -83,12 +86,20 @@ func (s *server) busyLocked(volume string) bool {
 	return slices.ContainsFunc(s.jobList, func(j job) bool { return (j.Volume == volume || j.TargetVolume == volume) && j.State == "running" })
 }
 func (s *server) completedJobVolume(id, action string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, j := range s.jobList {
-		if j.ID == id && j.State == "succeeded" && j.Action == action {
-			return j.Volume
-		}
+	j, ok := s.findJob(id)
+	if ok && j.State == "succeeded" && j.Action == action {
+		return j.Volume
 	}
 	return ""
+}
+
+func (s *server) findJob(id string) (job, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.jobList) - 1; i >= 0; i-- {
+		if s.jobList[i].ID == id {
+			return s.jobList[i], true
+		}
+	}
+	return job{}, false
 }

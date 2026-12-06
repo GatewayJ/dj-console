@@ -148,7 +148,8 @@ def native(admin, cli, root, pgdir, pgport, env, config):
             assert admin.call(f"volumes/{name}/file-query",req)["base64"] == base64.b64encode(b"native mount").decode()
             for op in ("mount-info","path-compact","bench","cache-warm","cache-check","cache-evict","stats","profile","debug"):
                 path="/" if op=="bench" else "/probe.txt"
-                result=admin.operation(name,op,Path=path,SID=sid)
+                args = {} if op in ("stats","profile","debug") else {"Path":path}
+                result=admin.operation(name,op,SID=sid,**args)
                 if op in ("bench","mount-info","stats"): assert result["Detail"]
             admin.operation(name,"server-umount",SID=sid)
             assert not (mount/".config").exists()
@@ -174,7 +175,7 @@ def trash_restore(admin,name):
     admin.operation(name,"unlink",Path=path)
     admin.operation(name,"create-file",Path=path)
     admin.operation(name,"append",Path=path,Options={"Data":"bmV3"})
-    job=admin.call(root+"actions",{"Op":"restore","Hour":hour},202)
+    job=admin.call(root+"jobs",{"Op":"restore","Hour":hour},202)
     try:
         admin.wait(job)
     except AssertionError:

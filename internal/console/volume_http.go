@@ -12,7 +12,7 @@ import (
 	"juicefs-console/internal/metrics"
 )
 
-func (s *server) inspect(w http.ResponseWriter, r *http.Request) {
+func (s *server) inspect(w http.ResponseWriter, r *http.Request, op string) {
 	p, e := s.lookup(r.PathValue("name"))
 	if errors.Is(e, os.ErrNotExist) {
 		problem(w, 404, "卷不存在")
@@ -22,7 +22,6 @@ func (s *server) inspect(w http.ResponseWriter, r *http.Request) {
 		problem(w, 503, e.Error())
 		return
 	}
-	op := r.PathValue("view")
 	q := r.URL.Query()
 	req := jfsclient.Request{Operation: op, Path: q.Get("path")}
 	if req.Path == "" {
@@ -117,6 +116,12 @@ func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
 	filter := r.URL.Query().Get("volume")
 	group := r.URL.Query().Get("group")
 	before := r.URL.Query().Get("before")
+	switch group {
+	case "", "latest", "previous-scan", "backups", "changes":
+	default:
+		problem(w, 400, "任务分组无效")
+		return
+	}
 	if (group == "latest" || group == "previous-scan") && filter == "" {
 		problem(w, 400, "请选择文件系统")
 		return
@@ -177,8 +182,12 @@ func (s *server) fileQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := s.lookup(r.PathValue("name"))
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		problem(w, 404, "卷不存在")
+		return
+	}
+	if err != nil {
+		problem(w, 503, "无法读取卷连接")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)

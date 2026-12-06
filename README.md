@@ -53,6 +53,31 @@ curl --cacert config/tls.crt https://localhost:19120/
 
 打开 [本机 Console](https://localhost:19120/)，使用 `admin.username` 和 `admin.password` 登录。使用自签名证书时，浏览器需要信任该证书。需要从其他机器访问时，将 `-p` 绑定到对外提供服务的主机地址，并使用访问域名对应的证书。容器启动失败时，使用 `docker logs dj-console` 查看原因。
 
+## HTTP API
+
+在控制台登录后，打开导航中的「API 文档」即可通过 Swagger UI 查看和调用接口。文档使用当前服务提供的静态文件。Swagger UI 地址为 `/swagger/`，OpenAPI 3.0.3 文件位于 `/swagger/openapi.json`。
+
+| 操作 | HTTP 接口 | 成功响应 |
+| --- | --- | --- |
+| 登录、读取当前账号、退出 | `POST /api/session`、`GET /api/session`、`DELETE /api/session` | 登录和读取返回账号，退出返回 204 |
+| 创建或接入卷 | `POST /api/volumes` | `Mode: format` 返回 202 和任务地址，`Mode: attach` 在完成登记后返回 201 和连接地址 |
+| 更新卷连接 | `PUT /api/volumes/{name}/connection` | 200 和操作记录编号 |
+| 提交卷任务 | `POST /api/volumes/{name}/jobs` | 202，`Location` 指向任务详情 |
+| 查询任务、下载任务文件 | `GET /api/jobs/{id}`、`GET /api/jobs/{id}/artifact` | 返回任务状态，成功的备份和诊断任务可下载文件 |
+| 保存部署配置 | `PUT /api/config` | 提交 `Revision` 和 `Text`，版本冲突返回 409 |
+
+远端程序使用 `POST /api/session` 提交管理员的 `Name`、`Password`，后续请求携带响应设置的 `jfs_session` Cookie。向 `POST /api/volumes` 发送以下 JSON 可创建文件系统。
+
+```json
+{"Mode":"format","Name":"team-data","Tenant":"team-alpha"}
+```
+
+`AccountMode` 省略时使用 `independent`，为卷创建独立的 PostgreSQL 挂载账号。指定 `"AccountMode":"shared"` 时，挂载使用部署中 `postgres.metadata` 的账号和密码。两种模式都自动生成卷的 `MetaURL`。独立账号可设置 `MountAccess`、`DirectoryQuota` 和 `PasswordTicket`。主账号使用其已有权限。通过 `GET /api/volume-defaults` 的 `AccountModes` 可以查询可选模式。
+
+部署配置多个对象存储地址时，增加 `Endpoint` 字段，值取自 `GET /api/volume-defaults` 返回的 `Endpoints[].Endpoint`。收到 202 后，按响应头 `Location` 查询任务，直到 `State` 为 `succeeded` 或 `failed`。失败原因在 `Detail` 中。成功后可通过 `GET /api/volumes/{name}/mount-guide` 取得挂载信息。
+
+任务请求中的 `Op` 决定可提交的参数。文件查询和数据库字段查询使用 POST 传递结构化参数。管理接口使用 `jfs_session` Cookie，错误响应使用 `{"error":"错误说明"}`。
+
 ## 部署配置
 
 [console.example.json](console.example.json) 包含 PostgreSQL、对象存储、网页登录和状态表的配置示例。先在外部 PostgreSQL 准备业务数据库、Console 数据库以及对应账号，再填写外部 RustFS 的访问地址和凭证。
@@ -63,7 +88,7 @@ curl --cacert config/tls.crt https://localhost:19120/
 
 - **状态数据库**。使用专属数据库和账号，在配置指定的表中按卷名保存连接、权限和加密凭证，每个卷一条记录。已销毁的静态卷保留地址标记，防止重新加载配置后再次出现。状态账号需要创建并独占该 schema；业务卷账号无需连接该数据库。每张状态表同时运行一个 Console。
 - **对象存储**。在 `object_storage` 中按顺序填写一个或多个对象存储。每项直接填写 `endpoint`、`access_key` 和 `secret_key`，可选的 `name` 用作显示名称。地址示例为 `https://storage.example.com`。创建页面默认选中第一项，管理员可以选择其他项。服务端使用选中项的凭证在该地址创建 `jfs-<卷名>` 专属桶。升级时，将原 `access_key_env` 和 `secret_key_env` 指向的实际凭证分别填入新字段。
-- **挂载权限**。新卷创建时可勾选「写入文件」和「管理目录配额」。默认允许读写文件，目录配额需要单独授权。只读挂载使用只读存储凭证。整卷容量、inode 上限和卷设置由 Console 管理账号修改。现有卷沿用创建时的权限。
+- **挂载权限**。选择独立账号建卷时可勾选「写入文件」和「管理目录配额」。默认允许读写文件，目录配额需要单独授权。只读挂载使用只读存储凭证。整卷容量、inode 上限和卷设置由 Console 管理账号修改。现有卷沿用创建时的权限。
 - **独立密码**。使用部署指定的 PostgreSQL、RustFS。Console 复用 `postgres.console` 的账号和连接设置，在同一 PostgreSQL 实例的业务数据库中创建挂载账号。该服务账号需要 PostgreSQL 的 `CREATEROLE`、业务数据库的 `CREATE`，以及可转授的 `CONNECT`。挂载账号获得数据库的 `CONNECT` 和专属 schema 的 `USAGE`。表由 Console 管理账号持有。在专用业务数据库检查其他业务 schema 和 `public` 的 `PUBLIC` 授权，新账号若能访问其他业务 schema，创建将终止。RustFS 服务账号只能访问自己桶的卷前缀，写权限由建卷选项决定。在创建表单填写卷名后，可以查看生成的独立挂载密码；创建后可以在连接指南再次查看。卷名及所属租户支持 3 至 40 个小写字母、数字或连字符，首尾须为字母或数字。
 - **升级旧状态表**。升级前下载需要保留的备份和诊断包，完成进行中的恢复。首次启动将旧表中的卷登记和加密凭证迁移到新结构，清除旧任务、采样、备份、诊断包和恢复记录。迁移在一个 PostgreSQL 事务中完成。
 - **从旧目录迁移**。停止旧服务，复制原有 `connections.key` 到配置指定的 `key_file`，将管理员密码填入配置文件。使用新二进制运行 `juicefs-console -config /etc/juicefs-console/console.json -juicefs /usr/local/bin/juicefs -import-state /var/lib/juicefs-console`，从旧目录的 `records.json` 导入卷登记和加密凭证。以正常参数启动并验证后归档旧目录。备份 PostgreSQL 与独立保存的加密密钥。

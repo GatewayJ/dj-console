@@ -25,19 +25,18 @@ const emit = defineEmits([
   "submitted",
   "navigate",
 ]);
-const jobs = ["jobs", "changes", "backups"];
+const jobs = ["jobs", "backups"];
 const { data, error, pending, refresh } = useResource(
   () => [props.name, props.tab, props.directory, props.offset],
   async ([name, tab, path, offset], signal) => {
     const root = volumeURL(name);
-    const read = (suffix) => api(root + suffix, undefined, signal);
+    const read = (suffix) => api.get(root + suffix, signal);
     const readJobs = (group) =>
-      api(
+      api.get(
         "/api/jobs?" +
           new URLSearchParams(
             group ? { volume: name, group } : { volume: name },
           ),
-        undefined,
         signal,
       );
     if (["changes", "maintenance", "quotas"].includes(tab)) {
@@ -62,16 +61,16 @@ const { data, error, pending, refresh } = useResource(
     if (jobs.includes(tab)) return readJobs(tab === "jobs" ? "" : tab);
     if (tab === "cli") {
       const [catalog, services, connection, volumes] = await Promise.all([
-        api("/api/cli", undefined, signal),
+        api.get("/api/cli", signal),
         read("/services"),
         read("/connection"),
-        api("/api/volumes", undefined, signal),
+        api.get("/api/volumes", signal),
       ]);
       return { catalog, services, connection, volumes };
     }
     if (tab === "browse")
       return read("/browse?" + new URLSearchParams({ path, offset }));
-    if (tab === "connection") return api(root + "/mount-guide", {}, signal);
+    if (tab === "connection") return read("/mount-guide");
     if (tab === "history") {
       const [points, performance] = await Promise.all([
         read("/history"),

@@ -27,7 +27,7 @@ async function submit() {
       if (capacity.value !== "") args.Capacity = Number(capacity.value);
       if (inodes.value !== "") args.Inodes = Number(inodes.value);
     }
-    await api(volumeURL(props.volume) + "/actions", args);
+    await api.post(volumeURL(props.volume) + "/jobs", args);
     emit("submitted");
   } catch (e) {
     error.value = e.message;

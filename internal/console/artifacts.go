@@ -37,6 +37,7 @@ func (s *server) serveArtifact(w http.ResponseWriter, r *http.Request, id, filen
 	if strings.HasSuffix(path, ".json.gz") {
 		ext = ".json.gz"
 	}
+	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+ext+`"`)
 	http.ServeFile(w, r, path)
 }

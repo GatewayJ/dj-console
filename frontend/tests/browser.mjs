@@ -36,6 +36,15 @@ try {
   await page.locator('#login [name="Password"]').fill(password);
   await click("登录");
   await heading("文件系统");
+  await page.getByRole("link", {name: "API 文档"}).click();
+  await page.locator("#swagger-ui .info .title").filter({hasText: "DriveJFS Console API"}).waitFor();
+  await page.locator('.opblock-tag[data-tag="会话"]').click();
+  await page.getByRole("button", {name: /读取当前账号/}).click();
+  await button("Try it out").click();
+  await button("Execute").click();
+  await page.locator(".live-responses-table .response-col_status").filter({hasText:"200"}).waitFor();
+  await page.goto(origin);
+  await heading("文件系统");
   await click("创建文件系统");
   await click("初始化 PostgreSQL + S3 卷", dialog);
   await dialog.getByLabel("JuiceFS 卷名").fill("preview-volume");
@@ -50,6 +59,27 @@ try {
   await write.uncheck();
   assert.ok(await quota.isEnabled());
   assert.ok(await quota.isChecked());
+  const account = dialog.getByLabel("挂载账号模式");
+  assert.equal(await account.inputValue(), "independent");
+  // Inspect the browser payload in each mode without provisioning on this fixture's mock endpoints.
+  let submission;
+  const capture = async route => {
+    submission = route.request().postDataJSON();
+    await route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "form test" }) });
+  };
+  await page.route("**/api/volumes", capture);
+  await click("提交初始化", dialog);
+  await dialog.getByText("form test").waitFor();
+  assert.equal(submission.AccountMode, "independent");
+  assert.equal(submission.MountAccess, "read-only");
+  assert.ok(submission.DirectoryQuota && submission.PasswordTicket);
+  await account.selectOption("shared");
+  assert.equal(await dialog.locator('[name="MountPassword"], [name="WriteFiles"], [name="DirectoryQuota"]').count(), 0);
+  await click("提交初始化", dialog);
+  await dialog.getByText("form test").waitFor();
+  assert.equal(submission.AccountMode, "shared");
+  for (const field of ["MountAccess", "DirectoryQuota", "PasswordTicket"]) assert.ok(!(field in submission));
+  await page.unroute("**/api/volumes", capture);
   await click("取消", dialog);
   await click("创建文件系统");
   await click("接入已有 JuiceFS 卷", dialog);

@@ -1,22 +1,27 @@
-export async function api(path, data, signal) {
-  const response = await fetch(
-    path,
-    data === undefined
-      ? { signal }
-      : {
-          signal,
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(data),
-        },
-  );
-  return readResponse(response, path);
+async function request(method, path, data, signal) {
+  const options = { method, signal };
+  if (data !== undefined) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(data);
+  }
+  const response = await fetch(path, options);
+  return readResponse(response, path, method);
 }
 
-async function readResponse(response, path) {
-  if (response.status === 401 && path !== "/api/login") {
+export const api = {
+  get: (path, signal) => request("GET", path, undefined, signal),
+  post: (path, data, signal) => request("POST", path, data, signal),
+  put: (path, data, signal) => request("PUT", path, data, signal),
+  delete: (path) => request("DELETE", path),
+};
+
+async function readResponse(response, path, method) {
+  if (response.status === 401 && !(method === "POST" && path === "/api/session")) {
     window.dispatchEvent(new Event("session-expired"));
   }
+  if (response.status === 204) return;
+  if (!response.headers.get("Content-Type")?.includes("application/json"))
+    throw new Error(`请求失败（HTTP ${response.status}）`);
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "请求失败");
   return result;

@@ -17,7 +17,7 @@ const detailURL = computed(() => path.value + "/cell?" + new URLSearchParams({ v
 const { data, error, pending, refresh } = useResource(
   () => [path.value, volumeParam.value, offset.value],
   ([table, volume, offset], signal) => catalog.value || volume
-    ? api(table + "/rows?" + new URLSearchParams({ volume, offset }), undefined, signal)
+    ? api.get(table + "/rows?" + new URLSearchParams({ volume, offset }), signal)
     : null,
 );
 const columns = computed(() => (data.value?.Columns || []).map((name, i) => {

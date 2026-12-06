@@ -88,7 +88,7 @@ const headers = {
           v-if="j.State === 'succeeded' && j.Action === 'backup'"
           class="actions"
         >
-          <a class="button" :href="'/api/backup/' + encodeURIComponent(j.ID)">
+          <a class="button" :href="'/api/jobs/' + encodeURIComponent(j.ID) + '/artifact'">
             下载
           </a>
           <button @click="$emit('action', 'verify-backup', { BackupID: j.ID })">
@@ -104,7 +104,7 @@ const headers = {
         <a
           v-if="j.State === 'succeeded' && j.Action === 'debug'"
           class="button"
-          :href="'/api/diagnostics/' + encodeURIComponent(j.ID)"
+          :href="'/api/jobs/' + encodeURIComponent(j.ID) + '/artifact'"
         >
           下载诊断包
         </a>

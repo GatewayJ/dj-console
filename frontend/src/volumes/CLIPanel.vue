@@ -17,7 +17,7 @@ const page = computed(() => cliTools[cmd.value]);
 const { data: help, error } = useResource(
   () => cmd.value,
   (name, signal) =>
-    api("/api/cli/" + encodeURIComponent(name), undefined, signal),
+    api.get("/api/cli/" + encodeURIComponent(name), signal),
 );
 watch(cmd, () => {
   words.value = "--help";

@@ -12,12 +12,12 @@ function selectFromGraph(tableId) {
   id.value = tableId;
   if (window.matchMedia("(max-width: 960px)").matches) detailHeading.value?.focus();
 }
-const { data: volumes, error: volumeError } = useResource(() => "/api/volumes", (url, signal) => api(url, undefined, signal));
+const { data: volumes, error: volumeError } = useResource(() => "/api/volumes", (url, signal) => api.get(url, signal));
 const pgVolumes = computed(() => (volumes.value || []).filter(v => v.Engine === "postgres"));
 const chosen = computed(() => [volume.value, props.selectedVolume].find(name => pgVolumes.value.some(v => v.Name === name)) || pgVolumes.value[0]?.Name || "");
 const { data, error } = useResource(
   () => "/api/schema",
-  (url, signal) => api(url, undefined, signal),
+  (url, signal) => api.get(url, signal),
 );
 const query = ref(""),
   id = ref(""),

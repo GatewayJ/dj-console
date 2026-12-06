@@ -12,9 +12,8 @@ const input = ref(""),
 const { data, error, pending, refresh } = useResource(
   () => [volume.value, cursors.value.at(-1) || ""],
   ([volume, before], signal) =>
-    api(
+    api.get(
       "/api/jobs?" + new URLSearchParams({ volume, before }),
-      undefined,
       signal,
     ),
   (rows) => rows.some((j) => j.State === "running"),

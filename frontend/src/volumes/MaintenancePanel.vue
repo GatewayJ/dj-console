@@ -15,7 +15,7 @@ const { data: stats, error, refresh } = useResource(
   () => trash.value && props.volume,
   (volume, signal) =>
     volume
-      ? api(volumeURL(volume) + "/trash-status", undefined, signal)
+      ? api.get(volumeURL(volume) + "/trash-status", signal)
       : null,
 );
 const items = computed(() => [

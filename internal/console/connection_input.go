@@ -10,6 +10,11 @@ import (
 	"juicefs-console/internal/rustfsiam"
 )
 
+const (
+	accountIndependent = "independent"
+	accountShared      = "shared"
+)
+
 type externalInput struct {
 	Name, Tenant, MetaURL, Password, Endpoint, Bucket, AccessKey, SecretKey string
 	Mode, AccountMode, PasswordTicket, MountAccess                          string
@@ -17,32 +22,31 @@ type externalInput struct {
 }
 
 func (s *server) prepareConnection(in externalInput) (filesystem.Profile, *url.URL, error) {
-	if in.AccountMode != "" && in.AccountMode != "shared" && in.AccountMode != "independent" {
-		return filesystem.Profile{}, nil, errors.New("账号模式无效")
+	creating := in.Mode == "format"
+	if in.AccountMode != "" && (!creating || (in.AccountMode != accountIndependent && in.AccountMode != accountShared)) {
+		return filesystem.Profile{}, nil, errors.New("建卷账号模式无效")
 	}
-	independent := in.Mode == "format"
-	if !independent && (in.MountAccess != "" || in.DirectoryQuota) {
-		return filesystem.Profile{}, nil, errors.New("挂载权限只能在创建文件系统时设置")
-	}
-	if independent && in.AccountMode == "shared" {
-		return filesystem.Profile{}, nil, errors.New("设置挂载权限需要使用独立账号")
+	independent := creating && in.AccountMode != accountShared
+	if creating {
+		if in.Tenant == "" {
+			in.Tenant = in.Name
+		}
+		// Provision only on the deployment's metadata database.
+		in.MetaURL = s.createDefaults.MetaURL
+		in.Password = s.createDefaults.MetaPassword
 	}
 	if independent {
+		if !s.createDefaults.OffersIndependentAccounts() {
+			return filesystem.Profile{}, nil, errors.New("部署未配置独立账号签发权限")
+		}
 		if in.MountAccess == "" {
 			in.MountAccess = filesystem.MountReadWrite
 		}
 		if in.MountAccess != filesystem.MountReadWrite && in.MountAccess != filesystem.MountReadOnly {
 			return filesystem.Profile{}, nil, errors.New("请选择有效的文件访问权限")
 		}
-		if !s.createDefaults.OffersIndependentAccounts() {
-			return filesystem.Profile{}, nil, errors.New("部署未配置独立账号签发权限")
-		}
-		// Privileged provisioning always uses deployment-owned endpoints.
-		in.MetaURL = s.createDefaults.MetaURL
-		in.Password = ""
-	}
-	if in.Mode == "format" && in.Tenant == "" {
-		in.Tenant = in.Name
+	} else if in.MountAccess != "" || in.DirectoryQuota || in.PasswordTicket != "" {
+		return filesystem.Profile{}, nil, errors.New("挂载权限和密码票据仅适用于独立账号")
 	}
 	base, err := url.Parse(in.MetaURL)
 	if err != nil {
@@ -64,7 +68,7 @@ func (s *server) prepareConnection(in externalInput) (filesystem.Profile, *url.U
 	case "update":
 	case "format":
 		if base.Scheme != "postgres" {
-			return filesystem.Profile{}, nil, errors.New("独立挂载账号需要 PostgreSQL")
+			return filesystem.Profile{}, nil, errors.New("创建文件系统需要配置 PostgreSQL 元数据库")
 		}
 		if in.Bucket != "" || in.AccessKey != "" || in.SecretKey != "" {
 			return filesystem.Profile{}, nil, errors.New("请选择已配置的对象存储")
@@ -80,20 +84,28 @@ func (s *server) prepareConnection(in externalInput) (filesystem.Profile, *url.U
 		if err != nil {
 			return filesystem.Profile{}, nil, err
 		}
-		p.ScopedS3, p.Independent, p.Storage = true, true, "s3"
+		p.Storage = "s3"
 		p.SchemaClaim, p.BucketClaim = rand.Text(), rand.Text()
-		in.AccessKey = "JFS" + p.BucketClaim[:17]
-		in.SecretKey = rand.Text() + rand.Text()
+		p.ScopedS3 = s.createDefaults.OffersIndependentAccounts()
+		if p.ScopedS3 {
+			in.AccessKey = "JFS" + p.BucketClaim[:17]
+			in.SecretKey = rand.Text() + rand.Text()
+		} else {
+			in.AccessKey, in.SecretKey = selected.AccessKey, selected.SecretKey
+		}
 		p.MetaURL, err = pgschema.Address(in.MetaURL, p.Name)
 		if err != nil {
 			return filesystem.Profile{}, nil, err
 		}
-		u, _ := url.Parse(p.MetaURL)
-		u.User = url.User(pgschema.RoleName(p.SchemaClaim))
-		p.MetaURL = u.String()
-		in.Password, err = s.passwordForCreate(p.Name, in.PasswordTicket)
-		if err != nil {
-			return filesystem.Profile{}, nil, err
+		p.Independent = independent
+		if independent {
+			u, _ := url.Parse(p.MetaURL)
+			u.User = url.User(pgschema.RoleName(p.SchemaClaim))
+			p.MetaURL = u.String()
+			in.Password, err = s.passwordForCreate(p.Name, in.PasswordTicket)
+			if err != nil {
+				return filesystem.Profile{}, nil, err
+			}
 		}
 	case "attach":
 		if in.Bucket != "" || in.AccessKey != "" || in.SecretKey != "" {

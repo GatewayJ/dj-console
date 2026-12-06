@@ -38,18 +38,17 @@ async function login(event) {
   loginError.value = "";
   const form = new FormData(event.currentTarget);
   try {
-    await api("/api/login", {
+    me.value = await api.post("/api/session", {
       Name: form.get("Name"),
       Password: form.get("Password"),
     });
-    me.value = await api("/api/me");
   } catch (err) {
     loginError.value = err.message;
   }
 }
 async function logout() {
   try {
-    await api("/api/logout", {});
+    await api.delete("/api/session");
     expire();
   } catch (err) {
     loginError.value = err.message;
@@ -62,7 +61,7 @@ onMounted(async () => {
   window.addEventListener("hashchange", updatePage);
   window.addEventListener("session-expired", expire);
   try {
-    me.value = await api("/api/me");
+    me.value = await api.get("/api/session");
   } catch {
     expire();
   } finally {
@@ -95,6 +94,7 @@ onBeforeUnmount(() => {
     </nav>
     <div id="identity" v-if="me">
       <span :title="me.Name + ' · 超级管理员'">{{ me.Name }}<span class="account-role"> · 超级管理员</span></span>
+      <a href="/swagger/">API 文档</a>
       <button @click="logout">退出</button>
     </div>
   </header>

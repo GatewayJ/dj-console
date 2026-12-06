@@ -58,7 +58,7 @@ asset = re.search(r'src="(/assets/[^"]+\.js)"', (root/"index.html").read_text())
 with client.open(base + asset, timeout=10) as res:
     assert len(res.read()) > 0
 admin = json.loads((root/"console.json").read_text())["admin"]
-req = urllib.request.Request(base+"/api/login", json.dumps({"Name": admin["username"], "Password": admin["password"]}).encode(),
+req = urllib.request.Request(base+"/api/session", json.dumps({"Name": admin["username"], "Password": admin["password"]}).encode(),
                              {"Content-Type": "application/json"})
 with client.open(req, timeout=10) as res:
     assert res.status == 200

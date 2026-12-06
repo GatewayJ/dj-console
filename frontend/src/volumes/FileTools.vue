@@ -39,8 +39,8 @@ async function submit() {
   busy.value = true;
   try {
     const query = fileQueries.has(op.value);
-    const response = await api(
-      volumeURL(props.volume) + (query ? "/file-query" : "/actions"),
+    const response = await api.post(
+      volumeURL(props.volume) + (query ? "/file-query" : "/jobs"),
       { Op: op.value, Path: path.value, Options: optionsFor(op.value, values) },
     );
     if (query) result.value = JSON.stringify(response, null, 2);

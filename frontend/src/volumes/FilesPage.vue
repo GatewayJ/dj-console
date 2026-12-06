@@ -15,7 +15,7 @@ const {
   refresh,
 } = useResource(
   () => "/api/volumes",
-  (url, signal) => api(url, undefined, signal),
+  (url, signal) => api.get(url, signal),
   (rows) => rows.some((v) => v.Destroying),
 );
 const active = computed(() =>
@@ -50,8 +50,8 @@ function action(op, preset = {}) {
   operation.value = {
     ...actionSpec(op, preset, volume, directory),
     async submit(data) {
-      await api(
-        volumeURL(volume) + "/actions",
+      await api.post(
+        volumeURL(volume) + "/jobs",
         actionPayload(op, preset, data),
       );
       const tab = selection.value.tab;

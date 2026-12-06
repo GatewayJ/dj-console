@@ -20,7 +20,7 @@ func schemaDatabaseName(address string) string {
 	return strings.TrimPrefix(u.Path, "/")
 }
 
-func (s *server) registerDeployment(mux *http.ServeMux) {
+func (s *server) registerDeployment(mux routeRegistrar) {
 	mux.HandleFunc("GET /api/schema", s.require(func(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, map[string]any{
 			"model":           json.RawMessage(schemaModel),
@@ -32,6 +32,6 @@ func (s *server) registerDeployment(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/schema/{table}/cell", s.require(s.previewCell))
 	mux.HandleFunc("GET /api/schema/{table}/rows", s.require(s.previewTable))
 	mux.HandleFunc("GET /api/config", s.require(s.showConfig))
-	mux.HandleFunc("POST /api/config", s.require(s.applyConfig))
+	mux.HandleFunc("PUT /api/config", s.require(s.applyConfig))
 	mux.HandleFunc("POST /api/config/reload", s.require(s.applyConfig))
 }

@@ -39,8 +39,8 @@ const { data: detail, error } = useResource(
     if (id === null) return null;
     const url = volumeURL(props.volume);
     const [s, c] = await Promise.all([
-      api(url + "/session?sid=" + encodeURIComponent(id), undefined, signal),
-      api(url + "/connection", undefined, signal),
+      api.get(url + "/session?sid=" + encodeURIComponent(id), signal),
+      api.get(url + "/connection", signal),
     ]);
     return {
       s,

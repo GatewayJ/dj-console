@@ -25,9 +25,9 @@ class API:
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
         )
 
-    def call(self, route, data=None, code=200):
+    def call(self, route, data=None, code=200, method=None):
         req = urllib.request.Request(self.addr + route, None if data is None else json.dumps(data).encode(),
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json"}, method=method)
         try:
             res = self.client.open(req, timeout=45)
         except urllib.error.HTTPError as e:
@@ -35,12 +35,13 @@ class API:
         with res:
             raw = res.read()
             assert res.status == code, (route, res.status, ("config response" if route == "config" else raw[:400]))
-            return raw if route.startswith("backup/") and code == 200 else json.loads(raw)
+            if code == 204 or (code == 200 and route.endswith("/artifact")):
+                return raw
+            return json.loads(raw)
 
     def wait(self, job):
         for _ in range(240):
-            rows = self.call("jobs")
-            item = next((r for r in rows if r["ID"] == job["id"]), None)
+            item = self.call("jobs/" + job["id"])
             if item and item["State"] != "running":
                 assert item["State"] == "succeeded", item
                 return item
@@ -48,7 +49,7 @@ class API:
         raise TimeoutError(job["id"])
 
     def operation(self, name, op, **kw):
-        return self.wait(self.call(f"volumes/{name}/actions", {"Op":op, **kw}, 202))
+        return self.wait(self.call(f"volumes/{name}/jobs", {"Op":op, **kw}, 202))
 
 def free_port():
     with socket.socket() as sock:
@@ -116,11 +117,13 @@ def smoke():
         addr = "127.0.0.1:" + str(free_port())
         admin = API("http://" + addr)
         args = [BIN, "-listen", addr, "-juicefs", CLI, "-config", str(config)]
-        proc = subprocess.Popen([os.environ.get("JUICEFS_PREVIOUS_BIN", BIN), *args[1:]],env=pgenv)
+        previous = os.environ.get("JUICEFS_PREVIOUS_BIN")
+        conn = {"Name":a,"Tenant":"team-alpha","MetaURL":meta,"Password":password}
+        proc = subprocess.Popen([previous or BIN, *args[1:]],env=pgenv)
         def wait_ready():
             for _ in range(100):
                 try:
-                    admin.call("me", code=401)
+                    admin.call("jobs", code=401)
                     return
                 except (OSError, urllib.error.URLError):
                     if proc.poll() is not None:
@@ -129,14 +132,23 @@ def smoke():
             raise TimeoutError("console startup")
         try:
             wait_ready()
+            if previous:
+                # Seed a registration using the API of the binary which owns the old catalog.
+                admin.call("login", {"Name":"owner","Password":admin_password})
+                admin.call("connections", dict(conn, Mode="attach"), 202)
+                assert admin.call("jobs")
+                proc.terminate()
+                proc.wait(timeout=15)
+                proc = subprocess.Popen(args,env=pgenv)
+                wait_ready()
             if os.environ.get("JUICEFS_BROWSER_SMOKE") == "1":
                 fixture = {"origin":"http://"+addr,"username":"owner","password":admin_password,
                            "volume":a,"meta":meta,"metaPassword":password}
                 subprocess.run(["node", ROOT/"frontend/tests/browser.mjs"], input=json.dumps(fixture),
                                text=True, check=True)
                 return
-            admin.call("login", {"Name":"admin","Password":admin_password}, 401)
-            admin.call("login", {"Name":"owner","Password":admin_password})
+            admin.call("session", {"Name":"admin","Password":admin_password}, 401)
+            admin.call("session", {"Name":"owner","Password":admin_password})
             # Compare the diagram with the actual CLI metadata tables, including order and primary keys.
             diagram = admin.call("schema")
             assert diagram["catalog"] == "console.catalog"
@@ -168,9 +180,9 @@ def smoke():
             deployment = json.loads(original)
             read = admin.call("config")
             assert read["text"]==original and read["revision"]==read["activeRevision"]
-            assert admin.call("config",{"Revision":read["revision"],"Text":read["text"]})["revision"] == read["revision"]
+            assert admin.call("config",{"Revision":read["revision"],"Text":read["text"]},method="PUT")["revision"] == read["revision"]
             def save(text, revision, code=200):
-                return admin.call("config",{"Text":text,"Revision":revision},code)
+                return admin.call("config",{"Text":text,"Revision":revision},code,method="PUT")
             save("{broken",read["revision"],400)
             save(json.dumps(dict(deployment,unknown=True)),read["revision"],400)
             tampered=json.loads(original)
@@ -197,60 +209,63 @@ def smoke():
             edited["object_storage"][1]["name"]="secondary"
             saved=save(json.dumps(edited),read["revision"])
             assert not saved["reauth"] and saved["revision"]==admin.call("config")["activeRevision"]
-            assert admin.call("create-defaults",{})["Endpoints"][1]["Name"]=="secondary"
+            assert admin.call("volume-defaults")["Endpoints"][1]["Name"]=="secondary"
             save(original,read["revision"],409)
             config.write_text("{}")
             admin.call("config/reload",{},400)
-            assert admin.call("create-defaults",{})["Endpoints"][1]["Name"]=="secondary"
+            assert admin.call("volume-defaults")["Endpoints"][1]["Name"]=="secondary"
             config.write_text(original)
             admin.call("config/reload",{})
             edited["admin"]["username"]="operator"
             rotated=secrets.token_urlsafe(24)
             edited["admin"]["password"]=rotated
             assert save(json.dumps(edited),admin.call("config")["revision"])["reauth"]
-            admin.call("me",code=401)
-            admin.call("login",{"Name":"operator","Password":admin_password},401)
-            admin.call("login",{"Name":"operator","Password":rotated})
+            admin.call("session",code=401)
+            admin.call("session",{"Name":"operator","Password":admin_password},401)
+            admin.call("session",{"Name":"operator","Password":rotated})
             assert json.loads(admin.call("config")["text"])["admin"]["password"]==rotated
             config.write_text(original)
             assert admin.call("config/reload",{})["reauth"]
-            admin.call("login",{"Name":"owner","Password":admin_password})
+            admin.call("session",{"Name":"owner","Password":admin_password})
             print("PASS live configuration, invalid edit rollback, conflict, disk reload, session renewal and complete ER columns")
-            defaults = admin.call("create-defaults", {})
+            defaults = admin.call("volume-defaults")
             assert defaults["CanCreate"] and "Password" not in defaults
             assert [e["Endpoint"] for e in defaults["Endpoints"]] == endpoints
             assert "AccessKey" not in defaults and all(value not in json.dumps(defaults) for key in keys for value in key.values())
-            conn = {"Name":a,"Tenant":"team-alpha","MetaURL":meta,"Password":password}
-            admin.call("connections", dict(conn, Mode="attach"), 202)
-            admin.call("connections", dict(conn, Mode="update"), 202)
+            if previous:
+                assert not admin.call("jobs")
+                assert admin.call(f"volumes/{a}/mount-guide")["Password"] == password
+            else:
+                job = admin.call("volumes", dict(conn, Mode="attach"), 201)
+                assert admin.call("jobs/" + job["id"])["State"] == "succeeded"
+            admin.call(f"volumes/{a}/connection", {k:v for k,v in conn.items() if k != "Name"}, method="PUT")
             def view(path): return admin.call("volumes/"+a+"/"+path)
             guide_route = "volumes/"+a+"/mount-guide"
-            API("http://"+addr).call(guide_route, {}, 401)
-            guide = admin.call(guide_route, {})
+            API("http://"+addr).call(guide_route, code=401)
+            guide = admin.call(guide_route)
             assert guide["Account"] == "tester" and guide["Password"] == password
             targets = {target["Label"]: target["Commands"] for target in guide["Targets"]}
             assert guide["Storage"] == "file" and targets["服务器本机"]
             assert not targets["macOS"] and not targets["Linux"]
             assert password not in json.dumps(view("connection"))
             assert view("status")["Setting"]["Name"] == a
-            if not os.environ.get("JUICEFS_PREVIOUS_BIN"):
-                API("http://"+addr).call("schema/node/rows?volume="+a,code=401)
-                catalog_page = admin.call("schema/console-catalog/rows")
-                assert catalog_page["Table"] == "catalog" and catalog_page["Columns"] == ["name","connection","retired_endpoint"]
-                for table_id, model in tables.items():
-                    page = admin.call(f"schema/{table_id}/rows?volume={a}")
-                    assert page["Schema"] == "public" and page["Table"] == "jfs_"+table_id
-                    assert page["Columns"] == [f[0] for f in model["fields"]]
-                admin.call("schema/unknown/rows?volume="+a,code=404)
-                admin.call("schema/node/rows?volume=unknown",code=404)
-                admin.call("schema/node/rows?volume="+a+"&offset=-1",code=400)
-                from table_cells import exercise as check_cells
-                check_cells(admin, API("http://"+addr), a, pgdir, d, pgport)
-                from capabilities import exercise
-                exercise(admin,a,CLI)
-                if os.environ.get("JUICEFS_TEST_NATIVE"):
-                    from capabilities import native
-                    native(admin,CLI,root,pgdir,pgport,pgenv,config)
+            API("http://"+addr).call("schema/node/rows?volume="+a,code=401)
+            catalog_page = admin.call("schema/console-catalog/rows")
+            assert catalog_page["Table"] == "catalog" and catalog_page["Columns"] == ["name","connection","retired_endpoint"]
+            for table_id, model in tables.items():
+                page = admin.call(f"schema/{table_id}/rows?volume={a}")
+                assert page["Schema"] == "public" and page["Table"] == "jfs_"+table_id
+                assert page["Columns"] == [f[0] for f in model["fields"]]
+            admin.call("schema/unknown/rows?volume="+a,code=404)
+            admin.call("schema/node/rows?volume=unknown",code=404)
+            admin.call("schema/node/rows?volume="+a+"&offset=-1",code=400)
+            from table_cells import exercise as check_cells
+            check_cells(admin, API("http://"+addr), a, pgdir, d, pgport)
+            from capabilities import exercise
+            exercise(admin,a,CLI)
+            if os.environ.get("JUICEFS_TEST_NATIVE"):
+                from capabilities import native
+                native(admin,CLI,root,pgdir,pgport,pgenv,config)
             admin.operation(a,"mkdir",Path="/shared")
             assert any(x["Name"]=="shared" for x in view("browse")["entries"])
             files = admin.addr + "volumes/"+a+"/files?path=/shared/note.txt"
@@ -287,80 +302,77 @@ def smoke():
                 assert view("acl?path=/shared&kind="+kind)["rule"]==rule
             stats = view("trash-status")
             assert isinstance(stats["TrashFileCount"], int)
-            if not os.environ.get("JUICEFS_PREVIOUS_BIN"):
-                # A delayed slice reproduces the SDK read-only transaction failure on PostgreSQL.
-                sql = [str(pgdir/"psql"), "-XAtq", "-v", "ON_ERROR_STOP=1", "-h", d,
-                       "-p", str(pgport), "-U", "tester", "-d", "postgres", "-c"]
-                fixture_id = 9000000000
-                subprocess.run(sql + [f"INSERT INTO jfs_delslices(chunkid, deleted, slices) VALUES ({fixture_id}, extract(epoch FROM now())::bigint, int8send({fixture_id}) || int4send(4096))"], check=True)
-                try:
-                    result = view("trash-status")
-                    assert result["TrashDays"] == 3
-                    assert result["TrashSliceCount"] == stats["TrashSliceCount"] + 1
-                    assert result["TrashSliceSize"] == stats["TrashSliceSize"] + 4096
-                    assert view("trash-status") == result
-                finally:
-                    subprocess.run(sql + [f"DELETE FROM jfs_delslices WHERE chunkid = {fixture_id}"], check=True)
+            # A delayed slice reproduces the SDK read-only transaction failure on PostgreSQL.
+            sql = [str(pgdir/"psql"), "-XAtq", "-v", "ON_ERROR_STOP=1", "-h", d,
+                   "-p", str(pgport), "-U", "tester", "-d", "postgres", "-c"]
+            fixture_id = 9000000000
+            subprocess.run(sql + [f"INSERT INTO jfs_delslices(chunkid, deleted, slices) VALUES ({fixture_id}, extract(epoch FROM now())::bigint, int8send({fixture_id}) || int4send(4096))"], check=True)
+            try:
+                result = view("trash-status")
+                assert result["TrashDays"] == 3
+                assert result["TrashSliceCount"] == stats["TrashSliceCount"] + 1
+                assert result["TrashSliceSize"] == stats["TrashSliceSize"] + 4096
+                assert view("trash-status") == result
+            finally:
+                subprocess.run(sql + [f"DELETE FROM jfs_delslices WHERE chunkid = {fixture_id}"], check=True)
             def registration_rows():
                 return subprocess.check_output(
                     [pgdir/"psql","-XAtq","-h",d,"-p",str(pgport),"-U","tester","-d","postgres",
                      "-c","SELECT name,xmin::text FROM console.catalog ORDER BY name"],text=True).splitlines()
-            if not os.environ.get("JUICEFS_PREVIOUS_BIN"):
-                before_jobs = registration_rows()
+            before_jobs = registration_rows()
             for op in ("fsck","gc","backup"):
                 result=admin.operation(a,op)
             backup=result["ID"]
-            obj=json.loads(gzip.decompress(admin.call("backup/"+backup)))
+            artifact = f"jobs/{backup}/artifact"
+            obj=json.loads(gzip.decompress(admin.call(artifact)))
             assert obj["Setting"]["Name"]==a
             admin.operation(a,"verify-backup",BackupID=backup)
             binary=admin.operation(a,"backup",BackupFormat="binary")["ID"]
             admin.operation(a,"verify-backup",BackupID=binary)
             scoped=admin.operation(a,"backup",Path="/shared",SkipTrash=True)["ID"]
-            assert json.loads(gzip.decompress(admin.call("backup/"+scoped)))["Setting"]["Name"]==a
+            assert json.loads(gzip.decompress(admin.call(f"jobs/{scoped}/artifact")))["Setting"]["Name"]==a
             admin.operation(a,"enable-changelog",Confirm=a)
             admin.operation(a,"mkdir",Path="/changes")
             observation=admin.operation(a,"changelog",From="1")
             assert "CREATE(1,changes," in observation["Detail"], observation
-            if not os.environ.get("JUICEFS_PREVIOUS_BIN"):
-                features = view("features")
-                assert features["ChangeLog"] and features["EnableACL"] and features["TrashDays"] == 3
-                for action, key, expected, action_args in (
-                    ("disable-changelog", "ChangeLog", False, {"Confirm":a}),
-                    ("enable-account-quota", "UserGroupQuota", True, {"Confirm":a}),
-                    ("disable-account-quota", "UserGroupQuota", False, {"Confirm":a}),
-                    ("disable-trash", "TrashDays", 0, {"Confirm":a}),
-                    ("enable-trash", "TrashDays", 2, {"TrashDays":2}),
-                ):
-                    admin.operation(a, action, **action_args)
-                    assert view("features")[key] == expected, action
-                    if key == "TrashDays":
-                        assert view("trash-status")["TrashDays"] == expected
-                changes = admin.call("jobs?volume="+a+"&group=changes")
-                assert changes[0]["Action"] == "disable-changelog"
-                latest = admin.call("jobs?volume="+a+"&group=latest")
-                assert len(latest) == len({j["Action"] for j in latest})
-                last_check = next(j for j in latest if j["Action"] == "fsck")
-                assert last_check["State"] == "succeeded" and last_check["Created"] > 0
-                print("PASS feature states, reversible switches, and latest maintenance results")
+            features = view("features")
+            assert features["ChangeLog"] and features["EnableACL"] and features["TrashDays"] == 3
+            for action, key, expected, action_args in (
+                ("disable-changelog", "ChangeLog", False, {"Confirm":a}),
+                ("enable-account-quota", "UserGroupQuota", True, {"Confirm":a}),
+                ("disable-account-quota", "UserGroupQuota", False, {"Confirm":a}),
+                ("disable-trash", "TrashDays", 0, {"Confirm":a}),
+                ("enable-trash", "TrashDays", 2, {"TrashDays":2}),
+            ):
+                admin.operation(a, action, **action_args)
+                assert view("features")[key] == expected, action
+                if key == "TrashDays":
+                    assert view("trash-status")["TrashDays"] == expected
+            changes = admin.call("jobs?volume="+a+"&group=changes")
+            assert changes[0]["Action"] == "disable-changelog"
+            latest = admin.call("jobs?volume="+a+"&group=latest")
+            assert len(latest) == len({j["Action"] for j in latest})
+            last_check = next(j for j in latest if j["Action"] == "fsck")
+            assert last_check["State"] == "succeeded" and last_check["Created"] > 0
+            print("PASS feature states, reversible switches, and latest maintenance results")
             assert view("history")
-            if not os.environ.get("JUICEFS_PREVIOUS_BIN"):
-                assert registration_rows() == before_jobs
+            assert registration_rows() == before_jobs
             print("PASS real volume, directories, POSIX mode, ACL, quotas, settings, monitoring, checks and backup import")
             proc.terminate()
             proc.wait(timeout=15)
             proc = subprocess.Popen(args,env=pgenv)
             wait_ready()
-            admin.call("login", {"Name":"owner","Password":admin_password})
+            admin.call("session", {"Name":"owner","Password":admin_password})
             assert admin.call("volumes")[0]["Name"] == a
             assert not view("history")
             assert not admin.call("jobs")
-            admin.call("backup/"+backup,code=404)
-            assert admin.call(guide_route, {})["Password"] == password
+            admin.call(artifact,code=404)
+            assert admin.call(guide_route)["Password"] == password
             assert view("status")["Setting"]["Name"] == a
             assert view("history")
             assert a in [r.split("|")[0] for r in registration_rows()]
             volume_uuid = view("status")["Setting"]["UUID"]
-            admin.call("volumes/"+a+"/actions", {"Op":"destroy","Confirm":a,"UUID":"wrong"},400)
+            admin.call("volumes/"+a+"/jobs", {"Op":"destroy","Confirm":a,"UUID":"wrong"},400)
             destroyed = admin.operation(a,"destroy",Confirm=a,UUID=volume_uuid)
             admin.call("volumes/"+a+"/status",code=404)
             assert not any(v["Name"] == a for v in admin.call("volumes"))
@@ -370,11 +382,11 @@ def smoke():
             subprocess.run(sql+["CREATE SCHEMA jfs_schema_foreign"],check=True)
             request = {"Mode":"format","Name":"schema-foreign","MetaURL":meta+"&connect_timeout=4",
                        "Password":password,"Endpoint":endpoints[1]}
-            admin.call("connections",dict(request,Endpoint=""),400)
-            admin.call("connections",dict(request,Endpoint="http://unconfigured.example"),400)
-            admin.call("connections",dict(request,SecretKey="unexpected"),400)
+            admin.call("volumes",dict(request,Endpoint=""),400)
+            admin.call("volumes",dict(request,Endpoint="http://unconfigured.example"),400)
+            admin.call("volumes",dict(request,SecretKey="unexpected"),400)
             for _ in range(2):
-                jid = admin.call("connections",request,202)["id"]
+                jid = admin.call("volumes",request,202)["id"]
                 for _ in range(60):
                     j = next(x for x in admin.call("jobs") if x["ID"]==jid)
                     if j["State"]!="running": break
@@ -383,8 +395,8 @@ def smoke():
             assert subprocess.check_output(sql+["SELECT count(*) FROM pg_tables WHERE schemaname='jfs_schema_foreign'"],text=True).strip()=="0"
             assert admin.call("volumes/schema-foreign/connection")["bucket"] == endpoints[1]+"/jfs-schema-foreign"
             assert "search_path=jfs_schema_foreign" in admin.call("volumes/schema-foreign/connection")["meta"]
-            admin.call("logout", {})
-            admin.call("me",code=401)
+            admin.call("session", code=204, method="DELETE")
+            admin.call("session",code=401)
             print("PASS configured administrator, encrypted volume connection, records after restart, logout")
         finally:
             proc.terminate()

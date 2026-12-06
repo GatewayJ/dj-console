@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { api, volumeURL } from "../api.js";
 import { useResource } from "../useResource.js";
 import SecretField from "../components/SecretField.vue";
@@ -10,16 +10,17 @@ const isNew = props.mode === "format",
 const defaults = useResource(
   () => props.mode,
   async (mode, signal) => {
-    if (isNew) return api("/api/create-defaults", {}, signal);
+    if (isNew) return api.get("/api/volume-defaults", signal);
     if (edit)
-      return api(
+      return api.get(
         volumeURL(props.volume.Name) + "/connection",
-        undefined,
         signal,
       );
     return {};
   },
 );
+const accountMode = ref("independent");
+const independent = computed(() => isNew && accountMode.value === "independent");
 const writable = ref(true),
   directoryQuota = ref(false),
   name = ref(""),
@@ -41,12 +42,12 @@ watch(defaults.data, (d) => {
   password.value = d.Password || "";
   bucket.value = d.bucket || "";
   endpoint.value = d.Endpoints?.[0]?.Endpoint || "";
-
+  if (isNew && d.AccountModes?.length) accountMode.value = d.AccountModes[0];
 });
 let cached;
 function preview(volume) {
   if (cached?.name !== volume) {
-    const request = api("/api/mount-password-preview", { Name: volume });
+    const request = api.post("/api/mount-password-preview", { Name: volume });
     cached = { name: volume, request };
     request.catch(() => {
       if (cached?.request === request) cached = null;
@@ -55,11 +56,11 @@ function preview(volume) {
   return cached.request;
 }
 watch(
-  name,
-  (requested, _, cleanup) => {
+  [name, independent],
+  ([requested, previewEnabled], _, cleanup) => {
     previewPassword.value = "";
     error.value = "";
-    if (!isNew || !requested || !input.value?.validity.valid) return;
+    if (!previewEnabled || !requested || !input.value?.validity.valid) return;
     let active = true;
     const timer = setTimeout(async () => {
       try {
@@ -86,19 +87,25 @@ async function submit() {
       Name: edit ? props.volume.Name : name.value,
       Tenant: edit ? props.volume.Tenant : tenant.value,
     };
-    if (isNew) {
+    if (isNew) form.AccountMode = accountMode.value;
+    if (independent.value) {
       form.PasswordTicket = (await preview(form.Name)).Ticket;
       form.MountAccess = writable.value ? "read-write" : "read-only";
       form.DirectoryQuota = directoryQuota.value;
-    } else Object.assign(form, { MetaURL: meta.value, Password: password.value });
+    } else if (!isNew) Object.assign(form, { MetaURL: meta.value, Password: password.value });
     if (defaults.data.value.Endpoints?.length) form.Endpoint = endpoint.value;
-    else if (isNew || defaults.data.value.canFormat)
+    else if (edit && defaults.data.value.canFormat)
       Object.assign(form, {
         Bucket: bucket.value,
         AccessKey: ak.value,
         SecretKey: sk.value,
       });
-    await api("/api/connections", form);
+    if (edit) {
+      const { Name, Mode, ...connection } = form;
+      await api.put(volumeURL(Name) + "/connection", connection);
+    } else {
+      await api.post("/api/volumes", form);
+    }
     emit("saved", form.Name, edit ? "connection" : isNew ? "jobs" : "status");
   } catch (err) {
     error.value = err.message;
@@ -112,12 +119,12 @@ const d = defaults.data,
 <template>
   <p v-if="loadError" class="error">{{ loadError }}</p>
   <p v-else-if="!d">正在读取…</p>
-  <p v-else-if="isNew && !d.CanCreate" class="error">创建带挂载权限的卷需要配置 PostgreSQL 和 RustFS 独立账号签发。</p>
+  <p v-else-if="isNew && !d.CanCreate" class="error">创建文件系统需要配置 PostgreSQL 和对象存储。</p>
   <form v-else class="form" @submit.prevent="submit">
     <p class="muted">
       {{
         isNew
-          ? "Console 为本卷创建独立挂载账号和对象存储桶。"
+          ? "Console 为本卷创建 PostgreSQL schema 和对象存储桶。"
           : edit
             ? "填写要保存的连接信息。"
             : "卷名必须与元数据中的名称一致。"
@@ -147,21 +154,30 @@ const d = defaults.data,
         />
       </label>
     </template>
-    <fieldset v-if="isNew" class="mount-permissions">
+    <label v-if="isNew">
+      挂载账号模式
+      <select name="AccountMode" v-model="accountMode" :disabled="busy">
+        <option v-for="mode in d.AccountModes" :key="mode" :value="mode">
+          {{ mode === "shared" ? "主账号" : "独立账号" }}
+        </option>
+      </select>
+    </label>
+    <p v-if="isNew && !independent" class="muted">挂载时使用部署配置中的 PostgreSQL 主账号及其已有权限。</p>
+    <fieldset v-if="independent" class="mount-permissions">
       <legend>挂载账号权限</legend>
       <label><input type="checkbox" name="WriteFiles" v-model="writable" /> 写入文件</label>
       <label><input type="checkbox" name="DirectoryQuota" v-model="directoryQuota" /> 管理目录配额</label>
       <p class="muted">挂载账号可以读取文件。整卷容量和 inode 上限由管理员设置。</p>
     </fieldset>
     <SecretField
-      v-if="isNew"
+      v-if="independent"
       label="独立挂载密码（META_PASSWORD）"
       name="MountPassword"
       v-model="previewPassword"
       readonly
       placeholder="填写卷名后自动生成"
     />
-    <template v-else>
+    <template v-else-if="!isNew">
       <SecretField
         label="META-URL"
         name="MetaURL"
@@ -179,7 +195,7 @@ const d = defaults.data,
         </option>
       </select>
     </label>
-    <template v-else-if="isNew || d.canFormat">
+    <template v-else-if="edit && d.canFormat">
       <label>
         {{ edit ? "S3 桶地址" : "S3 服务地址" }}
         <input name="Bucket" v-model="bucket" required />

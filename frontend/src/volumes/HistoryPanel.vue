@@ -29,7 +29,7 @@ const rates = computed(() => {
     </p>
   </section>
   <section class="panel">
-    <h2>最近 96 次容量采样</h2>
+    <h2>本次运行的最近 96 次容量采样</h2>
     <DataTable
       :headers="['时间', '已用空间', '已用 inode', '挂载客户端']"
       :rows="data.points.map(([t, b, i, c]) => [stamp(t), bytes(b), i, c])"

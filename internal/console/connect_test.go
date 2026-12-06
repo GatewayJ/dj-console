@@ -12,6 +12,7 @@ import (
 
 	"juicefs-console/internal/deployment"
 	"juicefs-console/internal/filesystem"
+	"juicefs-console/internal/postgres/statestore"
 )
 
 func TestDeploymentAccountAndSavedConnection(t *testing.T) {
@@ -83,7 +84,7 @@ func TestIndependentPasswordPreview(t *testing.T) {
 		t.Fatal("accepted another volume's preview")
 	}
 	data, _ := json.Marshal(filesystem.Credentials{Password: password})
-	s.records.Connections = map[string]savedConnection{"111": {Profile: filesystem.Profile{Name: "111", Independent: true}, Secret: cipher.Seal(nil, nil, data, []byte("111"))}}
+	s.records.Connections = map[string]statestore.Connection{"111": {Profile: filesystem.Profile{Name: "111", Independent: true}, Secret: cipher.Seal(nil, nil, data, []byte("111"))}}
 	existing, _, err := s.previewMountPassword("111")
 	if err != nil || existing != password {
 		t.Fatal("retry changed the existing password")

@@ -3,8 +3,6 @@ package console
 import (
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,11 +16,10 @@ import (
 )
 
 func (s *server) readBackupSetting(ctx context.Context, id string) (jfsclient.Setting, error) {
-	file, err := s.artifact(ctx, id, ".bin", ".json.gz")
+	file, err := s.artifact(id, ".bin", ".json.gz")
 	if err != nil {
 		return jfsclient.Setting{}, err
 	}
-	defer os.Remove(file)
 	if filepath.Ext(file) == ".bin" {
 		dir, err := os.MkdirTemp(s.dir, "recovery-check-")
 		if err != nil {
@@ -67,8 +64,11 @@ func bucketName(endpoint string) string {
 	}
 	return strings.Split(u.Hostname(), ".")[0]
 }
+
+type recoverySource struct{ Backup, Bucket string }
+
 func (s *server) recoverVolume(ctx context.Context, p filesystem.Profile, a action) (string, error) {
-	if s.backupVolume(a.BackupID) != p.Name {
+	if s.completedJobVolume(a.BackupID, "backup") != p.Name {
 		return "", errors.New("备份不属于该卷")
 	}
 	cfg, err := s.readBackupSetting(ctx, a.BackupID)
@@ -88,20 +88,21 @@ func (s *server) recoverVolume(ctx context.Context, p filesystem.Profile, a acti
 	}
 	defer func() { s.mu.Lock(); delete(s.recovering, key); s.mu.Unlock() }()
 	target := filesystem.Profile{Name: p.Name, Tenant: p.Tenant, MetaURL: a.TargetURL, Auth: filesystem.Credentials{Password: a.TargetPassword}}
-	sum := sha256.Sum256([]byte(key))
-	marker := "recovery-" + hex.EncodeToString(sum[:]) + ".json"
-	var loaded struct{ Backup, Bucket string }
-	err = s.store.ReadJSON(marker, &loaded)
-	if errors.Is(err, os.ErrNotExist) {
+	source := recoverySource{a.BackupID, a.Bucket}
+	s.mu.Lock()
+	loaded, exists := s.loadedBackups[key]
+	s.mu.Unlock()
+	if !exists {
 		if _, err = s.loadBackup(ctx, target, a.BackupID); err != nil {
 			return "", err
 		}
-		loaded.Backup = a.BackupID
-		loaded.Bucket = a.Bucket
-		if err = s.store.WriteJSON(marker, loaded); err != nil {
-			return "", fmt.Errorf("已加载元数据，请保持目标离线: %w", err)
+		s.mu.Lock()
+		if s.loadedBackups == nil {
+			s.loadedBackups = make(map[string]recoverySource)
 		}
-	} else if err != nil || loaded.Backup != a.BackupID || loaded.Bucket != a.Bucket {
+		s.loadedBackups[key] = source
+		s.mu.Unlock()
+	} else if loaded != source {
 		return "", errors.New("目标存在另一项未完成的恢复")
 	}
 	current, err := s.runtime.MetadataSetting(ctx, target)
@@ -118,9 +119,9 @@ func (s *server) recoverVolume(ctx context.Context, p filesystem.Profile, a acti
 	if _, err = s.runtime.SDK(ctx, target, jfsclient.Request{Operation: "status"}); err != nil {
 		return "", err
 	}
-	if err = s.store.Delete(ctx, marker); err != nil {
-		return "", err
-	}
+	s.mu.Lock()
+	delete(s.loadedBackups, key)
+	s.mu.Unlock()
 	return "目标卷已通过身份和对象存储配置检查，可使用目标 META-URL 挂载。", nil
 }
 
@@ -148,11 +149,10 @@ func (s *server) reserveRecovery(key string) error {
 	return nil
 }
 func (s *server) loadBackup(ctx context.Context, target filesystem.Profile, id string) (string, error) {
-	file, err := s.artifact(ctx, id, ".bin", ".json.gz")
+	file, err := s.artifact(id, ".bin", ".json.gz")
 	if err != nil {
 		return "", err
 	}
-	defer os.Remove(file)
 	args := []string{"load"}
 	if strings.HasSuffix(file, ".bin") {
 		args = append(args, "--binary")

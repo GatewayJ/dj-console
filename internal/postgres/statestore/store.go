@@ -1,15 +1,10 @@
-// Package statestore stores the console catalog and artifacts in a configured PostgreSQL table.
+// Package statestore stores volume registrations in PostgreSQL.
 package statestore
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -65,8 +60,7 @@ func Open(ctx context.Context, c Config) (*Store, error) {
 		if e := tx.QueryRow(ctx, `SELECT nspowner=current_user::regrole AND NOT EXISTS (SELECT FROM aclexplode(coalesce(nspacl,acldefault('n',nspowner))) a WHERE a.grantee<>nspowner) FROM pg_namespace WHERE nspname=$1`, c.Schema).Scan(&private); e != nil || !private {
 			return errors.New("state_store 需要当前账号独占的 schema")
 		}
-		_, e := tx.Exec(ctx, "CREATE TABLE IF NOT EXISTS "+tab+" (key text NOT NULL, part integer NOT NULL, payload bytea NOT NULL, PRIMARY KEY(key,part))")
-		return e
+		return s.prepareTable(ctx, tx)
 	})
 	if e != nil {
 		conn.Close(ctx)
@@ -75,121 +69,6 @@ func Open(ctx context.Context, c Config) (*Store, error) {
 	return s, nil
 }
 func (s *Store) Close() { s.mu.Lock(); defer s.mu.Unlock(); s.conn.Close(context.Background()) }
-
-func (s *Store) write(ctx context.Context, tx pgx.Tx, key string, r io.Reader) error {
-	if _, e := tx.Exec(ctx, "DELETE FROM "+s.table+" WHERE key=$1", key); e != nil {
-		return e
-	}
-	chunk := make([]byte, 1<<20)
-	for i := 0; ; i++ {
-		n, e := io.ReadFull(r, chunk)
-		if e != nil && e != io.EOF && e != io.ErrUnexpectedEOF {
-			return e
-		}
-		if n > 0 || i == 0 {
-			if _, err := tx.Exec(ctx, "INSERT INTO "+s.table+" (key,part,payload) VALUES($1,$2,$3)", key, i, chunk[:n]); err != nil {
-				return err
-			}
-		}
-		if e != nil {
-			return nil
-		}
-	}
-}
-func (s *Store) Put(ctx context.Context, key string, r io.Reader) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return pgx.BeginFunc(ctx, s.conn, func(tx pgx.Tx) error { return s.write(ctx, tx, key, r) })
-}
-func (s *Store) Get(ctx context.Context, key string, w io.Writer) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rows, e := s.conn.Query(ctx, "SELECT payload FROM "+s.table+" WHERE key=$1 ORDER BY part", key)
-	if e != nil {
-		return e
-	}
-	defer rows.Close()
-	seen := false
-	for rows.Next() {
-		var b []byte
-		if e = rows.Scan(&b); e != nil {
-			return e
-		}
-		if _, e = w.Write(b); e != nil {
-			return e
-		}
-		seen = true
-	}
-	if e = rows.Err(); e != nil {
-		return e
-	}
-	if !seen {
-		return os.ErrNotExist
-	}
-	return nil
-}
-func (s *Store) ReadJSON(key string, v any) error {
-	var b bytes.Buffer
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := s.Get(ctx, key, &b); err != nil {
-		return err
-	}
-	return json.Unmarshal(b.Bytes(), v)
-}
-func (s *Store) WriteJSON(key string, v any) error {
-	b, e := json.Marshal(v)
-	if e != nil {
-		return e
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	return s.Put(ctx, key, bytes.NewReader(b))
-}
-func (s *Store) Delete(ctx context.Context, key string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, e := s.conn.Exec(ctx, "DELETE FROM "+s.table+" WHERE key=$1", key)
-	return e
-}
-func (s *Store) Import(ctx context.Context, dir string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return pgx.BeginFunc(ctx, s.conn, func(tx pgx.Tx) error {
-		var populated bool
-		if e := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM "+s.table+")").Scan(&populated); e != nil {
-			return e
-		}
-		if populated {
-			return errors.New("目标状态表已有数据")
-		}
-		return filepath.WalkDir(dir, func(path string, d os.DirEntry, e error) error {
-			if e != nil {
-				return e
-			}
-			if d.IsDir() {
-				return nil
-			}
-			key, e := filepath.Rel(dir, path)
-			if e != nil {
-				return e
-			}
-			key = filepath.ToSlash(key)
-			if key != "records.json" && !strings.HasPrefix(key, "history/") && !strings.HasPrefix(key, "backups/") && !(strings.HasPrefix(key, "recovery-") && strings.HasSuffix(key, ".json")) {
-				return nil
-			}
-			if !d.Type().IsRegular() {
-				return errors.New("旧状态必须为普通文件")
-			}
-			f, e := os.Open(path)
-			if e != nil {
-				return e
-			}
-			defer f.Close()
-			return s.write(ctx, tx, key, f)
-		})
-	})
-}
 
 // Check the same session that holds the catalog writer lock.
 func (s *Store) Ping(ctx context.Context) error {

@@ -31,6 +31,7 @@ function reset() {
 </script>
 <template>
   <h1>操作记录</h1>
+  <p class="muted">显示本次服务启动后的操作。</p>
   <section class="panel audit-panel">
     <form class="filter-bar" role="search" aria-label="筛选操作记录" @submit.prevent="search">
       <label

@@ -71,8 +71,8 @@ func (s *server) resumeFormatLocked(p *filesystem.Profile, previous filesystem.P
 		return "", errors.New("同名卷已登记且创建参数不同")
 	}
 	p.SchemaClaim = previous.SchemaClaim
-	for i := len(s.records.Jobs) - 1; i >= 0; i-- {
-		j := s.records.Jobs[i]
+	for i := len(s.jobList) - 1; i >= 0; i-- {
+		j := s.jobList[i]
 		if j.Volume != p.Name {
 			continue
 		}
@@ -86,6 +86,13 @@ func (s *server) resumeFormatLocked(p *filesystem.Profile, previous filesystem.P
 			return j.ID, nil
 		}
 		break
+	}
+	// A completed registration remains idempotent after transient jobs are cleared.
+	if s.records.Connections[p.Name].Initialized {
+		j := s.newJob(p.Name, action{Op: "format"})
+		j.State, j.Finished, j.Detail = "succeeded", j.Created, "卷已初始化"
+		s.jobList = append(s.jobList, j)
+		return j.ID, nil
 	}
 	return "", nil
 }

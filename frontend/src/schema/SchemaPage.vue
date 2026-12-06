@@ -46,7 +46,6 @@ const matches = computed(() =>
       dbLabel(t),
       t.area,
       t.about,
-      ...(t.records || []).flat(),
       ...t.fields.flat(),
     ]
       .join(" ")
@@ -133,8 +132,6 @@ const relations = computed(() =>
             <td>{{ row[3] }}</td>
           </DataTable>
           <template v-if="current === catalog">
-            <h3>记录内容</h3>
-            <DataTable :headers="['key', '用途']" :rows="catalog.records" />
             <p>
               Console 从卷登记中读取元数据连接，按数据库和 schema
               访问对应卷。这条跨库关联由应用维护。

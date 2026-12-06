@@ -61,11 +61,12 @@ curl --cacert config/tls.crt https://localhost:19120/
 
 `postgres.endpoint` 只填写数据库服务地址和公共连接参数。Console 分别使用 `postgres.metadata` 和 `postgres.console` 中的数据库名及用户名生成完整连接地址。服务器使用 `endpoint`，个人电脑和 CSI 使用 `client_endpoint`。如果同一地址在两侧均可访问，省略客户端地址即可。
 
-- **状态数据库**。使用专属数据库和账号，在配置指定的 schema 和表保存卷登记、加密凭证、任务、监控、恢复记录、备份和诊断包。状态账号需要创建并独占该 schema；业务卷账号无需连接该数据库。每张状态表同时运行一个 Console。
+- **状态数据库**。使用专属数据库和账号，在配置指定的表中按卷名保存连接、权限和加密凭证，每个卷一条记录。已销毁的静态卷保留地址标记，防止重新加载配置后再次出现。状态账号需要创建并独占该 schema；业务卷账号无需连接该数据库。每张状态表同时运行一个 Console。
 - **对象存储**。在 `object_storage` 中按顺序填写一个或多个对象存储。每项直接填写 `endpoint`、`access_key` 和 `secret_key`，可选的 `name` 用作显示名称。地址示例为 `https://storage.example.com`。创建页面默认选中第一项，管理员可以选择其他项。服务端使用选中项的凭证在该地址创建 `jfs-<卷名>` 专属桶。升级时，将原 `access_key_env` 和 `secret_key_env` 指向的实际凭证分别填入新字段。
 - **挂载权限**。新卷创建时可勾选「写入文件」和「管理目录配额」。默认允许读写文件，目录配额需要单独授权。只读挂载使用只读存储凭证。整卷容量、inode 上限和卷设置由 Console 管理账号修改。现有卷沿用创建时的权限。
 - **独立密码**。使用部署指定的 PostgreSQL、RustFS。Console 复用 `postgres.console` 的账号和连接设置，在同一 PostgreSQL 实例的业务数据库中创建挂载账号。该服务账号需要 PostgreSQL 的 `CREATEROLE`、业务数据库的 `CREATE`，以及可转授的 `CONNECT`。挂载账号获得数据库的 `CONNECT` 和专属 schema 的 `USAGE`。表由 Console 管理账号持有。在专用业务数据库检查其他业务 schema 和 `public` 的 `PUBLIC` 授权，新账号若能访问其他业务 schema，创建将终止。RustFS 服务账号只能访问自己桶的卷前缀，写权限由建卷选项决定。在创建表单填写卷名后，可以查看生成的独立挂载密码；创建后可以在连接指南再次查看。卷名及所属租户支持 3 至 40 个小写字母、数字或连字符，首尾须为字母或数字。
-- **从旧目录迁移**。停止旧服务，复制原有 `connections.key` 到配置指定的 `key_file`，将管理员密码填入配置文件。使用新二进制运行 `juicefs-console -config /etc/juicefs-console/console.json -juicefs /usr/local/bin/juicefs -import-state /var/lib/juicefs-console`，将旧登记、监控和制品一次性导入空表。以正常参数启动并验证后归档旧目录。备份 PostgreSQL 与独立保存的加密密钥。
+- **升级旧状态表**。升级前下载需要保留的备份和诊断包，完成进行中的恢复。首次启动将旧表中的卷登记和加密凭证迁移到新结构，清除旧任务、采样、备份、诊断包和恢复记录。迁移在一个 PostgreSQL 事务中完成。
+- **从旧目录迁移**。停止旧服务，复制原有 `connections.key` 到配置指定的 `key_file`，将管理员密码填入配置文件。使用新二进制运行 `juicefs-console -config /etc/juicefs-console/console.json -juicefs /usr/local/bin/juicefs -import-state /var/lib/juicefs-console`，从旧目录的 `records.json` 导入卷登记和加密凭证。以正常参数启动并验证后归档旧目录。备份 PostgreSQL 与独立保存的加密密钥。
 
 启动命令如下。
 
@@ -79,7 +80,7 @@ bin/juicefs-console -config /etc/juicefs-console/console.json -juicefs /usr/loca
 ## 控制台导航
 
 - **配置文件**。查看部署 JSON，编辑后选择「保存并重新加载」。Console 校验配置和已有卷登记，通过后替换磁盘文件并应用。主机上的修改可以使用「从磁盘重新加载」。账号或密码变更后重新登录。已登录的管理员可以直接查看、修改部署文件中的密码和 AK/SK。
-- **元数据 ER 图**。查看 JuiceFS 1.4.2 的 PostgreSQL 元数据模型。选择表可查看每个字段的类型、主键、用途和关联，支持按字段搜索并展开全图。图中同时展示当前配置的 Console 数据库、状态表及其指向卷 schema 的逻辑关联。点击状态表可查看联合主键和各类记录的用途。
+- **元数据 ER 图**。查看 JuiceFS 1.4.2 的 PostgreSQL 元数据模型。选择表可查看每个字段的类型、主键、用途和关联，支持按字段搜索并展开全图。图中同时展示当前配置的 Console 数据库、状态表及其指向卷 schema 的逻辑关联。点击状态表可查看卷名、连接和已销毁静态卷的地址标记。
 
 ## 管理文件系统
 
@@ -87,11 +88,11 @@ bin/juicefs-console -config /etc/juicefs-console/console.json -juicefs /usr/loca
 - 在「概况」「目录」「配额」「挂载客户端」查看卷和挂载状态，管理目录、UID/GID、POSIX 权限、ACL 和配额。目录页支持上传、下载、移动、克隆和删除。上传同名文件可选择保留或替换。SDK 访问文件系统时使用服务进程的 POSIX 身份。
 - 在「连接指南」查看当前卷的数据库地址、账号和密码，按执行位置复制挂载命令。个人电脑和 CSI 使用配置的公网或内网直连地址。服务器使用回环地址时，为 PostgreSQL 和对应的对象存储分别填写可达的 `client_endpoint`。客户端命令使用卷账号和原有 schema，通过 `--bucket` 或 CSI 的 `mountOptions` 选择同一个桶的访问地址。
 - 在「卷变更」按起始版本采样五秒，查看 JuiceFS 记录的元数据操作。卷需启用变更日志。
-- 在「备份与恢复」创建完整二进制备份或 JSON 备份。JSON 支持子目录和跳过回收站。将 S3 卷恢复到独立元数据服务前，请先向另一个桶复制对象数据。配置完成前保持目标服务离线，恢复后使用新的 META-URL 挂载。
+- 在「备份与恢复」创建完整二进制备份或 JSON 备份。JSON 支持子目录和跳过回收站。备份和诊断包保存在本次运行的临时目录。请在服务重启前下载需要保留的文件。将 S3 卷恢复到独立元数据服务前，请先向另一个桶复制对象数据。配置完成前保持目标服务离线，恢复后使用新的 META-URL 挂载。
 - 在「挂载客户端」选择会话查看详情。部署配置可在对应卷设置绝对路径 `local_mount`。服务核对挂载点、进程和卷 UUID 后，允许采样、预热、检查或清除缓存并生成诊断包。其他主机的原生挂载显示需要在客户端执行的 CLI 命令。
 - 在「维护」修改对象存储凭证、管理存储分层、按 UUID 销毁卷，或者检查文件一致性、管理回收站、清理孤立对象、合并分片以及备份元数据。备份验证使用 CLI 将备份导入临时 Badger 目录并读取卷状态，需要 CLI 包含 Badger 驱动。元数据备份和对象内容需要分别保存。
-- 在「监控记录」查看最近 96 次容量采样，历史保存七天。可配置 `-prometheus` 及 `JFS_CONSOLE_PROMETHEUS_TOKEN` 读取挂载客户端的速率与延迟。
-- 销毁成功后，Console 自动移除该卷的连接并刷新文件系统列表。销毁失败时保留连接。顶部「操作记录」可按卷名查询历史任务，包括已销毁的卷。每个卷同时执行一项管理任务。重启时，服务标记上次中断的任务。
+- 在「监控记录」查看本次运行中最近七天内的 96 次容量采样。可配置 `-prometheus` 及 `JFS_CONSOLE_PROMETHEUS_TOKEN` 读取挂载客户端的速率与延迟。
+- 销毁成功后，Console 自动移除该卷的连接并刷新文件系统列表。销毁失败时保留连接。顶部「操作记录」可按卷名查询本次运行的任务，包括已销毁的卷。每个卷同时执行一项管理任务。重启后任务、监控采样和恢复进度重新开始记录。
 
 卷本身的元数据和文件内容仍由 JuiceFS 管理。对于 PostgreSQL 卷，SDK 和 CLI 需要能访问该卷的 PostgreSQL 元数据服务和对象存储。[Go SDK 文档](https://juicefs.com/docs/community/deployment/go_sdk/) · [CLI 文档](https://juicefs.com/docs/community/command_reference/)
 
@@ -121,7 +122,7 @@ make -j8 smoke-ui
 
 集成测试使用支持 Badger 的官方 JuiceFS CLI，以及本机 PostgreSQL 的 `initdb`、`postgres` 和 `psql`。使用普通系统账号执行，测试会创建临时 PostgreSQL 实例和卷。可以通过 `PG_BINDIR` 指定 PostgreSQL 工具目录，通过 `JUICEFS_CLI` 指定 CLI。
 
-浏览器测试使用 Playwright 驱动 Chromium。运行 `make -j8 frontend` 安装前端依赖后，在 `frontend` 目录执行 `npx playwright install chromium`，或设置 `CHROME_CHANNEL=chrome` 使用已安装的 Chrome。测试在临时卷中通过网页接入文件系统、写入和下载文件、重命名、保存配置并查看 ER 图。可设置 `JUICEFS_PREVIOUS_BIN` 让 API 集成测试使用旧程序创建数据，再用当前程序验证重启后的卷登记、备份和任务。
+浏览器测试使用 Playwright 驱动 Chromium。运行 `make -j8 frontend` 安装前端依赖后，在 `frontend` 目录执行 `npx playwright install chromium`，或设置 `CHROME_CHANNEL=chrome` 使用已安装的 Chrome。测试在临时卷中通过网页接入文件系统、写入和下载文件、重命名、保存配置并查看 ER 图。可设置 `JUICEFS_PREVIOUS_BIN` 让 API 集成测试使用旧程序创建数据，再用当前程序验证卷登记迁移和临时记录清理。
 
 ### CLI 与 SDK 功能入口
 

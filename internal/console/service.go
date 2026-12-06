@@ -37,7 +37,10 @@ type server struct {
 	transfers       chan struct{}
 	workers         sync.WaitGroup
 	mu              sync.Mutex
-	records         records
+	records         statestore.Catalog
+	jobList         []job
+	samples         map[string][][4]int64
+	loadedBackups   map[string]recoverySource
 	cipher          cipher.AEAD
 	admin           string
 	passwordHash    [32]byte
@@ -50,7 +53,7 @@ type server struct {
 }
 
 func Serve() error {
-	importDir := flag.String("import-state", "", "import legacy files into an empty state table and exit")
+	importDir := flag.String("import-state", "", "import legacy volume registrations into an empty catalog and exit")
 	listen := flag.String("listen", "127.0.0.1:19120", "HTTP listen address")
 	cli := flag.String("juicefs", "juicefs", "JuiceFS Community CLI path")
 	config := flag.String("config", "console.json", "deployment configuration file")
@@ -108,7 +111,7 @@ func Serve() error {
 		}
 		return s.store.Import(ctx, *importDir)
 	}
-	if err = s.loadRecords(); err != nil {
+	if err = s.loadRecords(ctx); err != nil {
 		return err
 	}
 	site := &http.Server{Addr: *listen, Handler: s.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}

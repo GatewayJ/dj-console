@@ -236,7 +236,7 @@ def smoke():
             if not os.environ.get("JUICEFS_PREVIOUS_BIN"):
                 API("http://"+addr).call("schema/node/rows?volume="+a,code=401)
                 catalog_page = admin.call("schema/console-catalog/rows")
-                assert catalog_page["Table"] == "catalog" and catalog_page["Columns"] == ["key","part","payload"]
+                assert catalog_page["Table"] == "catalog" and catalog_page["Columns"] == ["name","connection","retired_endpoint"]
                 for table_id, model in tables.items():
                     page = admin.call(f"schema/{table_id}/rows?volume={a}")
                     assert page["Schema"] == "public" and page["Table"] == "jfs_"+table_id
@@ -301,6 +301,12 @@ def smoke():
                     assert view("trash-status") == result
                 finally:
                     subprocess.run(sql + [f"DELETE FROM jfs_delslices WHERE chunkid = {fixture_id}"], check=True)
+            def registration_rows():
+                return subprocess.check_output(
+                    [pgdir/"psql","-XAtq","-h",d,"-p",str(pgport),"-U","tester","-d","postgres",
+                     "-c","SELECT name,xmin::text FROM console.catalog ORDER BY name"],text=True).splitlines()
+            if not os.environ.get("JUICEFS_PREVIOUS_BIN"):
+                before_jobs = registration_rows()
             for op in ("fsck","gc","backup"):
                 result=admin.operation(a,op)
             backup=result["ID"]
@@ -337,6 +343,8 @@ def smoke():
                 assert last_check["State"] == "succeeded" and last_check["Created"] > 0
                 print("PASS feature states, reversible switches, and latest maintenance results")
             assert view("history")
+            if not os.environ.get("JUICEFS_PREVIOUS_BIN"):
+                assert registration_rows() == before_jobs
             print("PASS real volume, directories, POSIX mode, ACL, quotas, settings, monitoring, checks and backup import")
             proc.terminate()
             proc.wait(timeout=15)
@@ -344,10 +352,13 @@ def smoke():
             wait_ready()
             admin.call("login", {"Name":"owner","Password":admin_password})
             assert admin.call("volumes")[0]["Name"] == a
+            assert not view("history")
+            assert not admin.call("jobs")
+            admin.call("backup/"+backup,code=404)
+            assert admin.call(guide_route, {})["Password"] == password
             assert view("status")["Setting"]["Name"] == a
             assert view("history")
-            assert any(j["ID"] == backup for j in admin.call("jobs"))
-            assert admin.call("backup/"+backup)
+            assert a in [r.split("|")[0] for r in registration_rows()]
             volume_uuid = view("status")["Setting"]["UUID"]
             admin.call("volumes/"+a+"/actions", {"Op":"destroy","Confirm":a,"UUID":"wrong"},400)
             destroyed = admin.operation(a,"destroy",Confirm=a,UUID=volume_uuid)

@@ -190,7 +190,7 @@ try {
     ["备份与恢复", "元数据备份"],
     ["卷变更", "卷元数据变更"],
     ["维护", "维护操作"],
-    ["监控记录", "最近 96 次容量采样"],
+    ["监控记录", "本次运行的最近 96 次容量采样"],
     ["连接指南", "挂载连接"],
   ]) {
     await tab(label);
@@ -218,7 +218,7 @@ try {
   assert.equal(await page.locator(".er-node").count(), 22);
   await click("展开全部字段");
   assert.equal(await page.locator(".svg-field").count(), 94);
-  await page.getByRole("searchbox").fill("payload");
+  await page.getByRole("searchbox").fill("retired_endpoint");
   await page.locator(".matches button").first().click();
   await heading("console.catalog");
   const node = page

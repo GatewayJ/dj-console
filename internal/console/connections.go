@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/url"
 	"slices"
 	"time"
 
 	"juicefs-console/internal/filesystem"
 	"juicefs-console/internal/jfsclient"
+	"juicefs-console/internal/postgres/statestore"
 )
 
 func (s *server) connect(ctx context.Context, in externalInput) (string, error) {
@@ -22,7 +22,7 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 	if in.Mode == "attach" {
 		s.mu.Lock()
 		_, exists := s.records.Connections[p.Name]
-		historyStart = len(s.records.Jobs)
+		historyStart = len(s.jobList)
 		s.mu.Unlock()
 		if exists {
 			return "", errors.New("卷名已存在")
@@ -39,7 +39,7 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 		return "", errors.New("该卷由部署配置管理")
 	}
 	// A concurrent destroy may have removed the registration after the SDK check.
-	if in.Mode == "attach" && slices.ContainsFunc(s.records.Jobs[historyStart:], func(j job) bool {
+	if in.Mode == "attach" && slices.ContainsFunc(s.jobList[historyStart:], func(j job) bool {
 		return j.Volume == p.Name && j.Action == "destroy" && j.State == "succeeded"
 	}) {
 		return "", errors.New("验证连接期间该卷已销毁")
@@ -82,9 +82,11 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	next := s.records
-	next.Connections = maps.Clone(next.Connections)
-	next.Connections[p.Name] = savedConnection{p, s.cipher.Seal(nil, nil, secret, []byte(p.Name))}
+	connection := statestore.Connection{Profile: p, Secret: s.cipher.Seal(nil, nil, secret, []byte(p.Name))}
+	if err = s.store.Register(ctx, connection); err != nil {
+		return "", err
+	}
+	s.records.Connections[p.Name] = connection
 	j := s.newJob(p.Name, action{Op: in.Mode})
 	switch in.Mode {
 	case "update":
@@ -97,10 +99,7 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 		j.State = "succeeded"
 		j.Finished = j.Created
 	}
-	next.Jobs = append(slices.Clip(next.Jobs), j)
-	if err = s.saveLocked(next); err != nil {
-		return "", err
-	}
+	s.jobList = append(s.jobList, j)
 	if in.Mode == "format" {
 		s.runJob(p, j, action{Op: "format"})
 	}

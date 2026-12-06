@@ -20,6 +20,7 @@ const headers = {
 <template>
   <section class="panel">
     <h2>{{ titles[tab] }}</h2>
+    <p v-if="tab === 'backups'" class="muted">备份可在本次服务运行期间下载、验证和恢复。需要保留的备份请在服务重启前下载。</p>
     <div class="actions" v-if="tab === 'changes'">
       <FeatureState :enabled="features?.ChangeLog ?? null" />
       <button

@@ -3,9 +3,6 @@ package console
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"log"
-	"os"
 	"time"
 
 	"juicefs-console/internal/jfsclient"
@@ -21,32 +18,21 @@ func (s *server) sample(name string, b []byte) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	points, err := s.history(name)
 	stamp := time.Now().Truncate(time.Minute)
-	if err == nil {
-		point := [4]int64{stamp.Unix(), int64(st.Stat.UsedSpace), int64(st.Stat.UsedInodes), int64(len(st.Sessions))}
-		out := [][4]int64{point}
-		for _, p := range points {
-			if p[0] < point[0] && p[0] >= stamp.Add(-7*24*time.Hour).Unix() {
-				out = append(out, p)
+	point := [4]int64{stamp.Unix(), int64(st.Stat.UsedSpace), int64(st.Stat.UsedInodes), int64(len(st.Sessions))}
+	points := [][4]int64{point}
+	for _, p := range s.samples[name] {
+		if p[0] < point[0] && p[0] >= stamp.Add(-7*24*time.Hour).Unix() {
+			points = append(points, p)
+			if len(points) == 96 {
+				break
 			}
 		}
-		err = s.store.WriteJSON("history/"+name+".json", out)
 	}
-	if err != nil {
-		log.Printf("卷 %s 无法保存监控记录: %v", name, err)
+	if s.samples == nil {
+		s.samples = make(map[string][][4]int64)
 	}
-}
-func (s *server) history(name string) ([][4]int64, error) {
-	out := [][4]int64{}
-	err := s.store.ReadJSON("history/"+name+".json", &out)
-	if errors.Is(err, os.ErrNotExist) {
-		return out, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+	s.samples[name] = points
 }
 func (s *server) monitor() {
 	poll := func() {

@@ -1,7 +1,6 @@
 package console
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -9,39 +8,23 @@ import (
 	"strings"
 )
 
-func (s *server) saveArtifact(ctx context.Context, key, path string) error {
-	f, e := os.Open(path)
-	if e != nil {
-		return e
+// Artifacts live in the private directory of the current Console process.
+func (s *server) artifact(id string, exts ...string) (string, error) {
+	if !backupID.MatchString(id) {
+		return "", os.ErrNotExist
 	}
-	defer f.Close()
-	return s.store.Put(ctx, "backups/"+key, f)
-}
-
-// JuiceFS CLI requires seekable files. Materialize a private temporary copy for this operation.
-func (s *server) artifact(ctx context.Context, id string, exts ...string) (string, error) {
 	for _, ext := range exts {
-		f, e := os.CreateTemp(s.dir, "artifact-*"+ext)
-		if e != nil {
-			return "", e
-		}
-		e = s.store.Get(ctx, "backups/"+id+ext, f)
-		closeErr := f.Close()
-		if e == nil && closeErr == nil {
-			return f.Name(), nil
-		}
-		os.Remove(f.Name())
-		if e == nil {
-			return "", closeErr
-		}
-		if !errors.Is(e, os.ErrNotExist) {
-			return "", e
+		path := filepath.Join(s.dir, id+ext)
+		if _, err := os.Stat(path); err == nil {
+			return path, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
 		}
 	}
 	return "", os.ErrNotExist
 }
 func (s *server) serveArtifact(w http.ResponseWriter, r *http.Request, id, filename string, exts ...string) {
-	path, e := s.artifact(r.Context(), id, exts...)
+	path, e := s.artifact(id, exts...)
 	if e != nil {
 		if errors.Is(e, os.ErrNotExist) {
 			problem(w, 404, "文件不存在")
@@ -50,7 +33,6 @@ func (s *server) serveArtifact(w http.ResponseWriter, r *http.Request, id, filen
 		}
 		return
 	}
-	defer os.Remove(path)
 	ext := filepath.Ext(path)
 	if strings.HasSuffix(path, ".json.gz") {
 		ext = ".json.gz"

@@ -74,7 +74,6 @@ func (s *server) execute(ctx context.Context, p filesystem.Profile, id string, a
 			ext = ".bin"
 		}
 		temp := filepath.Join(s.dir, id+ext)
-		defer os.Remove(temp)
 		args := []string{"dump"}
 		if a.BackupFormat == "binary" {
 			args = append(args, "--binary")
@@ -87,16 +86,14 @@ func (s *server) execute(ctx context.Context, p filesystem.Profile, id string, a
 		}
 		args = append(args, p.MetaURL, temp)
 		if _, e := s.runtime.Command(ctx, p, a.Op, args...); e != nil {
-			return "", e
-		}
-		if e := s.saveArtifact(ctx, id+ext, temp); e != nil {
+			os.Remove(temp)
 			return "", e
 		}
 		return "元数据备份可下载", nil
 	case "restore":
 		return s.runtime.Command(ctx, p, a.Op, "restore", "--put-back", p.MetaURL, a.Hour)
 	case "verify-backup":
-		if s.backupVolume(a.BackupID) != p.Name {
+		if s.completedJobVolume(a.BackupID, "backup") != p.Name {
 			return "", errors.New("当前卷没有这份备份")
 		}
 		tmp, e := os.MkdirTemp(s.dir, "verify-backup-")

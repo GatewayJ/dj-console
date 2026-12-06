@@ -2,18 +2,11 @@
   "console": {
     "id": "console-catalog",
     "area": "Console 管理数据库",
-    "about": "这张表按 key 保存管理数据。读取一条记录时，Console 按 part 顺序拼接 payload。",
+    "about": "每个卷名对应一条登记。卷连接凭证使用部署密钥加密。",
     "fields": [
-      ["key", "text", "PK", "记录名称。与 part 组成联合主键。"],
-      ["part", "integer", "PK", "从 0 开始的分段序号。"],
-      ["payload", "bytea", "NOT NULL", "本段数据，最大 1 MiB。"]
-    ],
-    "records": [
-      ["records.json", "卷登记、加密的卷连接凭证和操作任务。"],
-      ["history/<卷名>.json", "已用容量、已用 inode 数和挂载会话数的采样。"],
-      ["backups/<任务 ID>.json.gz 或 .bin", "元数据备份文件。"],
-      ["backups/<任务 ID>.zip", "诊断包。"],
-      ["recovery-<摘要>.json", "恢复目标的进度标记，记录备份 ID 和目标桶。"]
+      ["name", "text", "PK", "卷名。"],
+      ["connection", "jsonb", "NULL", "卷连接、所属租户、挂载权限、资源归属标识和加密凭证。"],
+      ["retired_endpoint", "text", "NULL", "已销毁的静态卷在部署配置中登记的元数据地址标识。"]
     ]
   },
   "tables": [

@@ -176,7 +176,7 @@ func (s *server) clientDiagnostic(ctx context.Context, p filesystem.Profile, id 
 		if err != nil || len(files) != 1 {
 			return "", errors.New("未生成诊断包")
 		}
-		err = s.saveArtifact(ctx, id+".zip", files[0])
+		err = os.Rename(files[0], filepath.Join(s.dir, id+".zip"))
 		return "诊断包已生成", err
 	}
 	target, err := filepath.EvalSymlinks(filepath.Join(mount, filepath.FromSlash(a.Path)))

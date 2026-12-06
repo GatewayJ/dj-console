@@ -82,7 +82,7 @@ async function apply(save) {
           <dt>admin</dt>
           <dd>网页登录账号和密码。</dd>
           <dt>postgres.console</dt>
-          <dd>保存卷登记、任务和备份。独立账号模式也用这个账号签发卷账号。</dd>
+          <dd>保存卷登记和加密的连接凭证。独立账号模式也用这个账号签发卷账号。</dd>
           <dt>postgres.metadata</dt>
           <dd>
             每个文件系统在这个数据库中使用独立的 schema

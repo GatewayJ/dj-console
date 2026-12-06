@@ -35,7 +35,7 @@ func (s *server) reloadDeployment(ctx context.Context, raw []byte, expectedRevis
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if slices.ContainsFunc(s.records.Jobs, func(j job) bool { return j.State == "running" }) {
+	if slices.ContainsFunc(s.jobList, func(j job) bool { return j.State == "running" }) {
 		return false, errConfigBusy
 	}
 	if next.createDefaults.MetaURL != "" && (next.createDefaults.MetaURL != s.createDefaults.MetaURL || next.createDefaults.MetaPassword != s.createDefaults.MetaPassword) {
@@ -71,7 +71,7 @@ func (s *server) reloadDeployment(ctx context.Context, raw []byte, expectedRevis
 			}
 		}()
 	}
-	if err = next.loadRecords(); err != nil {
+	if err = next.loadRecords(ctx); err != nil {
 		return false, fmt.Errorf("无法用此配置读取卷登记：%v", err)
 	}
 	for _, name := range s.services.Volumes() {
@@ -103,6 +103,9 @@ func (s *server) reloadDeployment(ctx context.Context, raw []byte, expectedRevis
 		s.trustedConfig = cfg
 	}
 	if old != s.store {
+		s.jobList = nil
+		s.samples = nil
+		s.loadedBackups = nil
 		old.Close()
 	}
 	return reauth, nil

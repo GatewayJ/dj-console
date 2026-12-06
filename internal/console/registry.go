@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"time"
 
 	"juicefs-console/internal/filesystem"
 )
@@ -18,23 +18,12 @@ type volume struct {
 	Name, Tenant, Engine string
 	Destroying           bool `json:"Destroying,omitempty"`
 }
-type savedConnection struct {
-	Profile filesystem.Profile
-	Secret  []byte
-}
-type records struct {
-	RetiredProfiles map[string]string `json:",omitempty"`
-	Connections     map[string]savedConnection
-	Jobs            []job
-}
 
-func (s *server) loadRecords() error {
-	err := s.store.ReadJSON("records.json", &s.records)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+func (s *server) loadRecords(ctx context.Context) error {
+	var err error
+	s.records, err = s.store.Load(ctx)
+	if err != nil {
 		return err
-	}
-	if s.records.Connections == nil {
-		s.records.Connections = make(map[string]savedConnection)
 	}
 	s.cipher, err = s.credentialCipher()
 	if err != nil {
@@ -55,35 +44,45 @@ func (s *server) loadRecords() error {
 			return err
 		}
 	}
-	changed := false
 	for name, endpoint := range s.records.RetiredProfiles {
 		p, ok := s.profiles[name]
 		if !ok || profileEndpoint(p) != endpoint {
+			if err := s.store.Unregister(ctx, name, ""); err != nil {
+				return err
+			}
 			delete(s.records.RetiredProfiles, name)
-			changed = true
 		}
-	}
-	for i := range s.records.Jobs {
-		j := &s.records.Jobs[i]
-		if j.State == "running" {
-			j.State = "interrupted"
-			j.Detail = "服务已重启，请检查文件系统状态"
-			j.Finished = time.Now().Unix()
-			changed = true
-		}
-	}
-	if changed {
-		return s.saveLocked(s.records)
 	}
 	return nil
 }
 
-// The caller holds mu. Readers see the new catalog only after it has been saved.
-func (s *server) saveLocked(next records) error {
-	if err := s.store.WriteJSON("records.json", next); err != nil {
-		return err
+// The caller holds mu. Publish a completed format or destroy only after updating the catalog.
+func (s *server) finishRegistration(ctx context.Context, p filesystem.Profile, action string) error {
+	switch action {
+	case "format":
+		c, ok := s.records.Connections[p.Name]
+		if !ok || c.Initialized {
+			return nil
+		}
+		c.Initialized = true
+		if err := s.store.Register(ctx, c); err != nil {
+			return err
+		}
+		s.records.Connections[p.Name] = c
+	case "destroy":
+		retired := ""
+		if _, configured := s.profiles[p.Name]; configured {
+			retired = profileEndpoint(p)
+		}
+		if err := s.store.Unregister(ctx, p.Name, retired); err != nil {
+			return err
+		}
+		delete(s.records.Connections, p.Name)
+		delete(s.samples, p.Name)
+		if retired != "" {
+			s.records.RetiredProfiles[p.Name] = retired
+		}
 	}
-	s.records = next
 	return nil
 }
 
@@ -142,7 +141,7 @@ func (s *server) listVolumes() []volume {
 		profiles[name] = c.Profile
 	}
 	destroying := make(map[string]bool)
-	for _, j := range s.records.Jobs {
+	for _, j := range s.jobList {
 		if j.Action == "destroy" && j.State == "running" {
 			destroying[j.Volume] = true
 		}

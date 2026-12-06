@@ -55,15 +55,13 @@ func (s *server) inspect(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, perf)
 		return
 	case "history":
-		out, err := s.history(p.Name)
-		if err != nil {
-			problem(w, 500, "读取监控记录失败")
-			return
+		s.mu.Lock()
+		points := s.samples[p.Name]
+		s.mu.Unlock()
+		if points == nil {
+			points = [][4]int64{}
 		}
-		if len(out) > 96 {
-			out = out[:96]
-		}
-		respond(w, 200, out)
+		respond(w, 200, points)
 		return
 	case "trash-status":
 		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
@@ -126,8 +124,8 @@ func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
 	seen := make(map[string]bool)
 	out := []job{}
 	s.mu.Lock()
-	for i := len(s.records.Jobs) - 1; i >= 0 && (group == "latest" || len(out) < 100); i-- {
-		j := s.records.Jobs[i]
+	for i := len(s.jobList) - 1; i >= 0 && (group == "latest" || len(out) < 100); i-- {
+		j := s.jobList[i]
 		if before != "" {
 			if before == j.ID {
 				before = ""

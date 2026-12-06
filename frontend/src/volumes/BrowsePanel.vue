@@ -24,9 +24,12 @@ const modal = ref(""),
   entry = ref(null);
 const fullPath = (name) =>
   (props.directory === "/" ? "" : props.directory) + "/" + name;
-const parent = computed(
-  () => props.directory.slice(0, props.directory.lastIndexOf("/")) || "/",
-);
+const breadcrumbs = computed(() => {
+  const parts = props.directory.split("/").filter(Boolean);
+  return [{ name: "根目录", path: "/" }, ...parts.map((name, index) => ({
+    name, path: "/" + parts.slice(0, index + 1).join("/"),
+  }))];
+});
 function openEntry(row) {
   entry.value = row;
   modal.value = "entry";
@@ -89,12 +92,17 @@ const { data: detail, error } = useResource(
 <template>
   <section class="panel">
     <h2>目录浏览</h2>
+    <nav aria-label="目录路径" class="breadcrumbs">
+      <template v-for="part in breadcrumbs" :key="part.path">
+        <span v-if="part.path !== '/'" aria-hidden="true">/</span>
+        <span v-if="part.path === directory" aria-current="page">{{ part.name }}</span>
+        <button v-else class="link" @click="emit('directory', part.path)">{{ part.name }}</button>
+      </template>
+    </nav>
     <div class="bar">
-      <span class="path">{{ directory }}</span>
       <div class="actions">
-        <button v-if="directory !== '/'" @click="emit('directory', parent)">
-          上级目录
-        </button>
+        <button class="primary" @click="modal = 'upload'">上传文件</button>
+        <button @click="emit('action', 'mkdir')">新建目录</button>
         <button
           @click="
             entry = null;
@@ -106,8 +114,6 @@ const { data: detail, error } = useResource(
         <button @click="modal = 'summary'">目录统计</button>
         <button @click="modal = 'acl'">查看目录 ACL</button>
         <button @click="emit('action', 'acl-set')">设置 ACL</button>
-        <button @click="emit('action', 'mkdir')">新建目录</button>
-        <button class="primary" @click="modal = 'upload'">上传文件</button>
       </div>
     </div>
     <DataTable

@@ -59,6 +59,16 @@ try {
   await dialog.locator('[name="Password"]').fill(metaPassword);
   await click("验证并接入", dialog);
   await heading("卷配置");
+  const volumeSearch = page.getByRole("searchbox", { name: "搜索卷名或租户" });
+  await volumeSearch.fill("missing-volume");
+  await page.getByText("没有匹配的卷", { exact: true }).waitFor();
+  await volumeSearch.fill("test-team");
+  await page.locator("aside .volume.chosen").waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.getByRole("combobox", { name: "文件系统", exact: true }).inputValue(), volume);
+  await page.getByRole("combobox", { name: "卷功能", exact: true }).selectOption("browse");
+  await heading("目录浏览");
+  await page.setViewportSize({ width: 1280, height: 800 });
   await tab("目录");
   await click("新建目录");
   await dialog.locator('[name="Path"]').fill("/ui-files");
@@ -70,6 +80,8 @@ try {
     .getByText("完成", { exact: true })
     .waitFor();
   await tab("目录");
+  await click("ui-files/");
+  await page.getByRole("navigation", { name: "目录路径" }).getByRole("button", { name: "根目录" }).click();
   await click("ui-files/");
   await click("上传文件");
   await dialog.locator("input[type=file]").setInputFiles({
@@ -155,7 +167,8 @@ try {
       .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
   await submitOperation("启用 POSIX ACL", { Confirm: volume });
   await card("POSIX ACL").getByText("已启用", { exact: true }).waitFor();
-  assert.equal(await card("POSIX ACL").getByRole("button").count(), 0);
+  assert.equal(await button("启用 POSIX ACL", card("POSIX ACL")).count(), 0);
+  await button("查看报告", card("POSIX ACL")).waitFor();
   await submitOperation("关闭回收站", { Confirm: volume });
   await card("回收站").getByText("已关闭", { exact: true }).waitFor();
   await submitOperation("启用回收站", { TrashDays: "3" });
@@ -163,7 +176,7 @@ try {
   await submitOperation("检查文件一致性");
   const check = card("检查文件一致性");
   await check.getByText("完成", { exact: true }).waitFor();
-  assert.match(await check.locator("small").innerText(), /最近执行.*\d{4}/);
+  await check.getByText(/最近执行.*\d{4}/).waitFor();
   await tab("配额");
   await submitOperation("启用用户及用户组配额统计", { Confirm: volume });
   await submitOperation("关闭用户及用户组配额统计", { Confirm: volume });
@@ -268,6 +281,18 @@ try {
     .filter({ hasText: volume });
   await destroys.getByText("完成", { exact: true }).waitFor();
   await destroys.getByText("失败", { exact: true }).waitFor();
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    const bounds = await page.locator(".filter-bar").evaluate(form => {
+      const input = form.querySelector("input").getBoundingClientRect();
+      const submit = form.querySelector('[type="submit"]').getBoundingClientRect();
+      return [Math.abs(input.top - submit.top), Math.abs(input.bottom - submit.bottom)];
+    });
+    assert.ok(bounds.every(distance => distance <= 1), "filter controls share both edges");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  await click("重置");
+  assert.equal(await page.getByRole("searchbox").inputValue(), "");
   console.log(
     "PASS failed destroy retained its connection, successful destroy removed the last volume and preserved both audit records",
   );

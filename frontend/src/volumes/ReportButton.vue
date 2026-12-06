@@ -45,9 +45,9 @@ function delta(n) { return n > 0 ? "+" + count(n) : count(n); }
       <template v-if="report.scan">
         <p v-if="report.scan.slices">元数据记录了 {{ count(report.scan.slices.count) }} 个分片，合计 {{ bytes(report.scan.slices.bytes) }}。</p>
         <h3>扫描分类 · 共扫描 {{ count(report.scan.total) }} 个对象</h3>
-        <div class="table-scroll"><DataTable :headers="['分类','数量','数据量','含义']" :rows="report.scan.rows" v-slot="{row}">
+        <DataTable :headers="['分类','数量','数据量','含义']" :rows="report.scan.rows" v-slot="{row}">
           <td>{{ row.label }}</td><td>{{ count(row.value) }}</td><td :title="row.size == null ? undefined : count(row.size) + ' 字节'">{{ row.size == null ? '—' : bytes(row.size) }}</td><td>{{ row.meaning }}</td>
-        </DataTable></div>
+        </DataTable>
         <template v-if="job.Action === 'gc'">
           <h3>与上次成功扫描比较</h3>
           <p v-if="error" class="error">{{ error }}</p>

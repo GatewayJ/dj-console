@@ -21,6 +21,13 @@ const {
 const active = computed(() =>
   volumes.value?.find((v) => v.Name === selection.value.volume),
 );
+const volumeQuery = ref("");
+const filteredVolumes = computed(() => {
+  const term = volumeQuery.value.trim().toLowerCase();
+  return (volumes.value || []).filter(v =>
+    [v.Name, v.Tenant].some(value => value?.toLowerCase().includes(term)),
+  );
+});
 function update(fields) {
   selection.value = { ...selection.value, ...fields };
 }
@@ -61,6 +68,7 @@ function action(op, preset = {}) {
   modal.value = "action";
 }
 function connected(name, tab) {
+  volumeQuery.value = "";
   modal.value = "";
   select(name, tab);
   refresh();
@@ -78,30 +86,48 @@ function connected(name, tab) {
   <div class="shelf" v-if="active">
     <aside>
       <h2>可访问的卷 · {{ volumes.length }}</h2>
-      <button
-        v-for="v in volumes"
-        :key="v.Name"
-        class="volume"
-        :class="{ chosen: v.Name === active.Name }"
-        @click="select(v.Name)"
-      >
-        {{ v.Name }}
-        <small>{{ v.Tenant }}</small>
-      </button>
+      <input v-model="volumeQuery" type="search" aria-label="搜索卷名或租户" placeholder="搜索卷名或租户" />
+      <div class="volume-list">
+        <button
+          v-for="v in filteredVolumes"
+          :key="v.Name"
+          class="volume"
+          :class="{ chosen: v.Name === active.Name }"
+          :aria-current="v.Name === active.Name ? 'true' : undefined"
+          @click="select(v.Name)"
+        >
+          {{ v.Name }}
+          <small>{{ v.Tenant }}</small>
+        </button>
+        <p v-if="!filteredVolumes.length" class="empty">没有匹配的卷</p>
+      </div>
     </aside>
-    <section>
-      <div class="bar">
+    <section class="volume-content">
+      <div class="mobile-navigation">
+        <label>文件系统
+          <select :value="active.Name" @change="select($event.target.value)">
+            <option v-for="v in volumes" :key="v.Name" :value="v.Name">{{ v.Name }} · {{ v.Tenant }}</option>
+          </select>
+        </label>
+        <label>卷功能
+          <select :value="selection.tab" @change="update({ tab: $event.target.value })">
+            <option v-for="(label, id) in tabs" :key="id" :value="id">{{ label }}</option>
+          </select>
+        </label>
+      </div>
+      <div class="bar volume-heading">
         <div>
           <h2>{{ active.Name }}</h2>
           <small>{{ active.Tenant }} · {{ active.Engine }}</small>
         </div>
         <button @click="refresh">刷新</button>
       </div>
-      <nav class="tabs">
+      <nav class="tabs" aria-label="卷功能">
         <button
           v-for="(label, id) in tabs"
           :key="id"
           :class="{ active: selection.tab === id }"
+          :aria-current="selection.tab === id ? 'page' : undefined"
           @click="update({ tab: id })"
         >
           {{ label }}

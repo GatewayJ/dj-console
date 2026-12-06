@@ -7,6 +7,11 @@ import { api } from "../api.js";
 import { useResource } from "../useResource.js";
 const props = defineProps({ selectedVolume: String });
 const preview = ref(null), volume = ref("");
+const detailHeading = ref(null);
+function selectFromGraph(tableId) {
+  id.value = tableId;
+  if (window.matchMedia("(max-width: 960px)").matches) detailHeading.value?.focus();
+}
 const { data: volumes, error: volumeError } = useResource(() => "/api/volumes", (url, signal) => api(url, undefined, signal));
 const pgVolumes = computed(() => (volumes.value || []).filter(v => v.Engine === "postgres"));
 const chosen = computed(() => [volume.value, props.selectedVolume].find(name => pgVolumes.value.some(v => v.Name === name)) || pgVolumes.value[0]?.Name || "");
@@ -87,7 +92,7 @@ const relations = computed(() =>
           :catalog-label="dbLabel(catalog)"
           :volume-label="dbLabel(data.model.tables[0])"
           :selected="current.id"
-          @select="id = $event"
+          @select="selectFromGraph"
         />
       </section>
       <section class="panel schema-inspect">
@@ -109,7 +114,7 @@ const relations = computed(() =>
             {{ dbLabel(current)
             }}{{ current === catalog ? "" : " · " + current.area }}
           </p>
-          <h2>{{ tableName(current) }}</h2>
+          <h2 ref="detailHeading" tabindex="-1">{{ tableName(current) }}</h2>
           <p>{{ current.about }}</p>
           <button @click="preview = { table: current.id, label: tableName(current) }">预览表数据</button>
           <DataTable

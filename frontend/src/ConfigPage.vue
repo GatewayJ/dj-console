@@ -66,7 +66,7 @@ async function apply(save) {
           <h2>部署配置</h2>
           <code>{{ file.path }}</code>
         </div>
-        <span class="config-state">
+        <span class="config-state" :class="{ 'needs-save': draft || file.activeRevision !== file.revision }" role="status">
           {{
             draft
               ? "有未保存的编辑"
@@ -76,23 +76,26 @@ async function apply(save) {
           }}
         </span>
       </div>
-      <dl class="config-sections">
-        <dt>admin</dt>
-        <dd>网页登录账号和密码。</dd>
-        <dt>postgres.console</dt>
-        <dd>保存卷登记、任务和备份。独立账号模式也用这个账号签发卷账号。</dd>
-        <dt>postgres.metadata</dt>
-        <dd>
-          每个文件系统在这个数据库中使用独立的 schema
-          保存文件名、目录和权限。新建文件系统时使用这个数据库。
-        </dd>
-        <dt>object_storage</dt>
-        <dd>
-          保存文件内容的 S3 服务列表，每个新卷使用自己的桶。endpoint
-          供服务器使用，client_endpoint 可填写个人电脑和 CSI
-          可访问的公网或内网地址。
-        </dd>
-      </dl>
+      <details class="config-reference">
+        <summary>配置字段说明</summary>
+        <dl class="config-sections">
+          <dt>admin</dt>
+          <dd>网页登录账号和密码。</dd>
+          <dt>postgres.console</dt>
+          <dd>保存卷登记、任务和备份。独立账号模式也用这个账号签发卷账号。</dd>
+          <dt>postgres.metadata</dt>
+          <dd>
+            每个文件系统在这个数据库中使用独立的 schema
+            保存文件名、目录和权限。新建文件系统时使用这个数据库。
+          </dd>
+          <dt>object_storage</dt>
+          <dd>
+            保存文件内容的 S3 服务列表，每个新卷使用自己的桶。endpoint
+            供服务器使用，client_endpoint 可填写个人电脑和 CSI
+            可访问的公网或内网地址。
+          </dd>
+        </dl>
+      </details>
       <label for="config-json">JSON 内容</label>
       <textarea
         id="config-json"

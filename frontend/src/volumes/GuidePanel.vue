@@ -8,9 +8,11 @@ const index = ref(0);
 </script>
 <template>
   <section class="panel">
-    <h2>挂载连接</h2>
-    <button v-if="data.CanEdit" @click="$emit('edit')">编辑连接</button>
-    <table>
+    <div class="bar">
+      <h2>挂载连接</h2>
+      <button v-if="data.CanEdit" @click="$emit('edit')">编辑连接</button>
+    </div>
+    <table class="connection-details">
       <thead>
         <tr>
           <th>项目</th>

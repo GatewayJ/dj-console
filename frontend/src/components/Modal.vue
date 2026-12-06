@@ -1,19 +1,21 @@
 <script setup>
-import { ref, onMounted } from "vue";
+import { ref, onMounted, onBeforeUnmount, useId } from "vue";
 defineProps({ title: String });
 const emit = defineEmits(["close"]);
 const dialog = ref(null);
+const titleId = useId();
 onMounted(() => dialog.value.showModal());
+onBeforeUnmount(() => dialog.value.close());
 </script>
 <template>
   <dialog
     id="dialog"
     ref="dialog"
-    aria-labelledby="dialog-title"
+    :aria-labelledby="titleId"
     @cancel.prevent="emit('close')"
   >
     <div id="modal">
-      <h2 id="dialog-title">{{ title }}</h2>
+      <h2 :id="titleId">{{ title }}</h2>
       <slot />
     </div>
   </dialog>

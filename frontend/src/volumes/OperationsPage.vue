@@ -24,16 +24,21 @@ function search() {
   cursors.value = [];
   refresh();
 }
+function reset() {
+  input.value = "";
+  search();
+}
 </script>
 <template>
   <h1>操作记录</h1>
-  <section class="panel">
-    <form class="actions" @submit.prevent="search">
+  <section class="panel audit-panel">
+    <form class="filter-bar" role="search" aria-label="筛选操作记录" @submit.prevent="search">
       <label
         >文件系统名称
         <input v-model="input" type="search" placeholder="全部文件系统"
       /></label>
-      <button>查询</button>
+      <button class="primary" type="submit">查询</button>
+      <button v-if="volume" type="button" @click="reset">重置</button>
     </form>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-else-if="pending">正在读取…</p>
@@ -41,26 +46,27 @@ function search() {
       v-else
       :headers="['文件系统', '操作', '执行账号', '提交时间', '状态', '结果']"
       :rows="data"
-      empty="暂无操作记录"
+      :empty="volume ? '该文件系统暂无操作记录' : '暂无操作记录'"
       v-slot="{ row: j }"
     >
-      <td>{{ j.Volume }}</td>
-      <td>
-        {{ ops[j.Action] || j.Action
-        }}<small v-if="j.Path"> {{ j.Path }}</small>
+      <td class="audit-volume"><span class="mobile-label">文件系统 · </span>{{ j.Volume }}</td>
+      <td class="audit-action">
+        {{ ops[j.Action] || j.Action }}
+        <small v-if="j.Path" class="record-path">{{ j.Path }}</small>
       </td>
-      <td>{{ j.Actor }}</td>
-      <td>{{ stamp(j.Created) }}</td>
-      <td>
+      <td class="audit-actor"><span class="mobile-label">执行账号 · </span>{{ j.Actor }}</td>
+      <td class="timestamp">{{ stamp(j.Created) }}</td>
+      <td class="audit-state">
         <span class="status" :class="j.State">{{
           states[j.State] || j.State
         }}</span>
       </td>
-      <td>
+      <td class="audit-result">
         <ReportButton :job="j" />
       </td>
     </DataTable>
-    <div v-if="cursors.length || data?.length === 100" class="actions">
+    <div v-if="cursors.length || data?.length === 100" class="pagination">
+      <span>第 {{ cursors.length + 1 }} 页</span>
       <button :disabled="!cursors.length || pending" @click="cursors.pop()">
         上一页
       </button>

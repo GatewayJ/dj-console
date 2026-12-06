@@ -94,7 +94,7 @@ onBeforeUnmount(() => {
       </template>
     </nav>
     <div id="identity" v-if="me">
-      <span>{{ me.Name }} · 超级管理员</span>
+      <span :title="me.Name + ' · 超级管理员'">{{ me.Name }}<span class="account-role"> · 超级管理员</span></span>
       <button @click="logout">退出</button>
     </div>
   </header>

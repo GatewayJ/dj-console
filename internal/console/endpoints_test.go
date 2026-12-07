@@ -15,7 +15,7 @@ func TestFormatUsesStoredEndpointAfterReordering(t *testing.T) {
 	var seen []string
 	storage := func(key string) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != "HEAD" || r.URL.Path != "/jfs-team-alpha" || !strings.Contains(r.Header.Get("Authorization"), "Credential="+key+"/") {
+			if r.Method != "GET" || r.URL.Path != "/minio/admin/v3/info-service-account" || !strings.Contains(r.Header.Get("Authorization"), "Credential="+key+"/") {
 				t.Error("unexpected bucket or signing identity")
 			}
 			seen = append(seen, key)
@@ -33,7 +33,7 @@ func TestFormatUsesStoredEndpointAfterReordering(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := server{createDefaults: d}
-	p := filesystem.Profile{Name: "team-alpha", Bucket: west.URL + "/jfs-team-alpha", ScopedS3: true, BucketClaim: "claim"}
+	p := filesystem.Profile{Name: "team-alpha", Bucket: west.URL + "/team-alpha", ScopedS3: true, Auth: filesystem.Credentials{AccessKey: "testaccount", SecretKey: "testpassword"}}
 	if _, err := s.execute(context.Background(), p, "job", action{Op: "format"}); err == nil || len(seen) != 1 || seen[0] != "west" {
 		t.Fatal("expected the stored endpoint and its configured key")
 	}

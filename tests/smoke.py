@@ -393,7 +393,7 @@ def smoke():
                     time.sleep(.1)
                 assert j["State"]=="failed" and "不属于本次" in j["Detail"]
             assert subprocess.check_output(sql+["SELECT count(*) FROM pg_tables WHERE schemaname='jfs_schema_foreign'"],text=True).strip()=="0"
-            assert admin.call("volumes/schema-foreign/connection")["bucket"] == endpoints[1]+"/jfs-schema-foreign"
+            assert admin.call("volumes/schema-foreign/connection")["bucket"] == endpoints[1]+"/schema-foreign"
             assert "search_path=jfs_schema_foreign" in admin.call("volumes/schema-foreign/connection")["meta"]
             admin.call("session", code=204, method="DELETE")
             admin.call("session",code=401)

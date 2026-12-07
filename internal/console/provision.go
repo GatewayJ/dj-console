@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"os"
+
 	"strings"
 
 	"juicefs-console/internal/filesystem"
 	"juicefs-console/internal/postgres"
 	"juicefs-console/internal/postgres/pgschema"
-	"juicefs-console/internal/rustfsiam"
+	"juicefs-console/internal/storageiam"
 )
 
 func (s *server) formatVolume(ctx context.Context, p filesystem.Profile) error {
@@ -38,38 +38,44 @@ func (s *server) formatVolume(ctx context.Context, p filesystem.Profile) error {
 			return err
 		}
 	}
-	if p.BucketClaim != "" {
-		account := rustfsiam.Account{AccessKey: p.Auth.AccessKey, SecretKey: p.Auth.SecretKey}
-		admin := account
-		if p.ScopedS3 {
-			// Use the stored bucket on retries, even if the endpoint list was reordered.
-			address, ok := strings.CutSuffix(p.Bucket, "/jfs-"+p.Name)
-			selected, err := s.createDefaults.EndpointFor(address)
-			if !ok || err != nil {
-				return errors.New("该卷使用的对象存储 endpoint 未配置")
-			}
-			admin = selected.Account()
-		}
-		if err := rustfsiam.EnsureBucket(ctx, p.Bucket, p.BucketClaim, os.Getenv("AWS_REGION"), admin); err != nil {
-			return err
-		}
-		if p.ScopedS3 {
-			if err := rustfsiam.Ensure(ctx, p.Bucket, p.Name, p.BucketClaim, os.Getenv("AWS_REGION"), admin, account, p.MountAccess == filesystem.MountReadOnly); err != nil {
-				return err
-			}
-			if p.MountAccess == filesystem.MountReadOnly {
-				writer := rustfsiam.Account{AccessKey: owner.Auth.AccessKey, SecretKey: owner.Auth.SecretKey}
-				if err := rustfsiam.Ensure(ctx, p.Bucket, p.Name, p.BucketClaim, os.Getenv("AWS_REGION"), admin, writer, false); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	if _, e := s.runtime.Command(ctx, owner, "format", "format", "--no-update", "--storage", p.Storage, "--bucket", p.Bucket, owner.MetaURL, p.Name); e != nil {
-		return e
+	if err := s.formatStorage(ctx, p, owner); err != nil {
+		return err
 	}
 	if p.MountAccess != "" {
 		return pgschema.GrantMountAccess(ctx, postgres.Login{URL: owner.MetaURL, Password: owner.Auth.Password}, p.Name, p.SchemaClaim, p.MountAccess == filesystem.MountReadWrite, p.DirectoryQuota)
 	}
 	return nil
+}
+
+func (s *server) formatStorage(ctx context.Context, p, owner filesystem.Profile) (err error) {
+	if p.ScopedS3 {
+		address, ok := strings.CutSuffix(p.Bucket, "/"+p.Name)
+		selected, e := s.createDefaults.EndpointFor(address)
+		if !ok || e != nil {
+			return errors.New("该卷使用的对象存储 endpoint 未配置")
+		}
+		issuer, e := storageiam.New(selected.Endpoint, selected.Account())
+		if e != nil {
+			return e
+		}
+		if p.MountAccess == filesystem.MountReadOnly {
+			reader := storageiam.Account{AccessKey: p.Auth.AccessKey, SecretKey: p.Auth.SecretKey}
+			if e = issuer.Ensure(ctx, p.Name, reader, storageiam.ReadOnly); e != nil {
+				return e
+			}
+		}
+		writer := storageiam.Account{AccessKey: owner.Auth.AccessKey, SecretKey: owner.Auth.SecretKey}
+		if e = issuer.Ensure(ctx, p.Name, writer, storageiam.ReadWrite); e != nil {
+			return e
+		}
+		// Restore normal permissions even if format fails or its context is canceled.
+		defer func() {
+			err = errors.Join(err, issuer.SetWritePolicy(context.WithoutCancel(ctx), p.Name, writer.AccessKey, storageiam.ReadWrite))
+		}()
+		if e = issuer.SetWritePolicy(ctx, p.Name, writer.AccessKey, storageiam.Format); e != nil {
+			return e
+		}
+	}
+	_, err = s.runtime.Command(ctx, owner, "format", "format", "--no-update", "--storage", p.Storage, "--bucket", p.Bucket, owner.MetaURL, p.Name)
+	return err
 }

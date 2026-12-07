@@ -56,7 +56,7 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 		if err := preserveConnection(&p, prev.Profile, uri); err != nil {
 			return "", err
 		}
-	} else if exists && in.Mode == "format" && prev.Profile.BucketClaim != "" {
+	} else if exists && in.Mode == "format" && prev.Profile.ScopedS3 {
 		if id, err := s.resumeFormatLocked(&p, prev.Profile, in.PasswordTicket); err != nil || id != "" {
 			return id, err
 		}

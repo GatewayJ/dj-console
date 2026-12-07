@@ -17,7 +17,6 @@ const (
 type Profile struct {
 	MountAccess     string      `json:"mount_access,omitempty"`
 	DirectoryQuota  bool        `json:"directory_quota,omitempty"`
-	BucketClaim     string      `json:"bucket_claim,omitempty"`
 	ScopedS3        bool        `json:"scoped_s3,omitempty"`
 	Independent     bool        `json:"independent,omitempty"`
 	SchemaClaim     string      `json:"schema_claim,omitempty"`

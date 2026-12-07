@@ -142,9 +142,8 @@ func (cfg Config) CheckBindings(trusted Config) error {
 			return errors.New("请在服务器配置文件中设置新的元数据凭证绑定，然后从磁盘重新加载")
 		}
 		if t.OffersIndependentAccounts() && c.IndependentAccounts != nil && !*c.IndependentAccounts {
-			return errors.New("直接使用部署的 S3 密钥挂载需要在服务器配置文件中启用")
+			return errors.New("停用独立 PostgreSQL 挂载账号签发需要修改服务器配置文件")
 		}
-
 	}
 	for _, p := range cfg.Volumes {
 		if !slices.ContainsFunc(trusted.Volumes, func(known filesystem.Profile) bool {

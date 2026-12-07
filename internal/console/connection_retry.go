@@ -16,12 +16,6 @@ func preserveConnection(p *filesystem.Profile, previous filesystem.Profile, uri 
 		return errors.New("独立卷的连接由 Console 管理")
 	}
 	p.LocalMount = previous.LocalMount
-	if previous.BucketClaim != "" {
-		if p.Bucket != previous.Bucket {
-			return errors.New("请保留创建时分配的专属桶")
-		}
-		p.BucketClaim = previous.BucketClaim
-	}
 	if previous.SchemaClaim != "" {
 		old, _ := url.Parse(previous.MetaURL)
 		if filesystem.EndpointID(old) != filesystem.EndpointID(uri) {
@@ -37,10 +31,6 @@ func (s *server) resumeFormatLocked(p *filesystem.Profile, previous filesystem.P
 	if previous.MountAccess != p.MountAccess || previous.DirectoryQuota != p.DirectoryQuota {
 		return "", errors.New("已登记卷的挂载权限与本次提交不同")
 	}
-	if previous.ScopedS3 != p.ScopedS3 {
-		return "", errors.New("已登记的卷使用其他 S3 签发方式")
-	}
-	p.BucketClaim = previous.BucketClaim
 	if p.ScopedS3 && !p.Independent {
 		stored, e := s.lookupLocked(p.Name)
 		if e != nil {

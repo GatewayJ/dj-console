@@ -36,10 +36,10 @@ func (s *server) ownerProfile(p filesystem.Profile) (filesystem.Profile, error) 
 	p.MetaURL = addr
 	p.Auth.Password = login.Password
 	if p.MountAccess == filesystem.MountReadOnly {
-		if len(p.BucketClaim) < 17 || p.Auth.WriterSecret == "" {
+		if len(p.SchemaClaim) < 17 || p.Auth.WriterSecret == "" {
 			return p, errors.New("缺少服务器对象存储凭证")
 		}
-		p.Auth.AccessKey = "JFW" + p.BucketClaim[:17]
+		p.Auth.AccessKey = "JFW" + p.SchemaClaim[:17]
 		p.Auth.SecretKey = p.Auth.WriterSecret
 	}
 	return p, nil

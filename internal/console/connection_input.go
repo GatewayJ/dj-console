@@ -7,7 +7,6 @@ import (
 
 	"juicefs-console/internal/filesystem"
 	"juicefs-console/internal/postgres/pgschema"
-	"juicefs-console/internal/rustfsiam"
 )
 
 const (
@@ -80,19 +79,12 @@ func (s *server) prepareConnection(in externalInput) (filesystem.Profile, *url.U
 		if e != nil {
 			return filesystem.Profile{}, nil, e
 		}
-		p.Bucket, err = rustfsiam.BucketURL(selected.Endpoint, p.Name)
-		if err != nil {
-			return filesystem.Profile{}, nil, err
-		}
+		p.Bucket = selected.Endpoint + "/" + p.Name
 		p.Storage = "s3"
-		p.SchemaClaim, p.BucketClaim = rand.Text(), rand.Text()
-		p.ScopedS3 = s.createDefaults.OffersIndependentAccounts()
-		if p.ScopedS3 {
-			in.AccessKey = "JFS" + p.BucketClaim[:17]
-			in.SecretKey = rand.Text() + rand.Text()
-		} else {
-			in.AccessKey, in.SecretKey = selected.AccessKey, selected.SecretKey
-		}
+		p.SchemaClaim = rand.Text()
+		p.ScopedS3 = true
+		in.AccessKey = "JFS" + rand.Text()[:17]
+		in.SecretKey = rand.Text()
 		p.MetaURL, err = pgschema.Address(in.MetaURL, p.Name)
 		if err != nil {
 			return filesystem.Profile{}, nil, err
@@ -123,7 +115,7 @@ func (s *server) prepareConnection(in externalInput) (filesystem.Profile, *url.U
 	}
 	p.Auth = filesystem.Credentials{Password: in.Password, AccessKey: in.AccessKey, SecretKey: in.SecretKey}
 	if p.MountAccess == filesystem.MountReadOnly {
-		p.Auth.WriterSecret = rand.Text() + rand.Text()
+		p.Auth.WriterSecret = rand.Text()
 	}
 	return p, uri, nil
 }

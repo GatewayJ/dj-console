@@ -22,7 +22,7 @@ func TestExistingSharedProfilePassword(t *testing.T) {
 }
 
 func TestCompletedFormatWithoutJobHistory(t *testing.T) {
-	p := filesystem.Profile{Name: "registered", Tenant: "tenant", MetaURL: "postgres://owner@host/database", BucketClaim: "claim"}
+	p := filesystem.Profile{Name: "registered", Tenant: "tenant", MetaURL: "postgres://owner@host/database", SchemaClaim: "claim"}
 	s := server{records: statestore.Catalog{Connections: map[string]statestore.Connection{
 		p.Name: {Profile: p, Initialized: true},
 	}}}

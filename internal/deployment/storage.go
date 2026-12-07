@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"juicefs-console/internal/filesystem"
-	"juicefs-console/internal/rustfsiam"
+	"juicefs-console/internal/storageiam"
 )
 
 type Defaults struct {
@@ -81,8 +81,8 @@ func (d Defaults) EndpointFor(address string) (StorageEndpoint, error) {
 	return StorageEndpoint{}, errors.New("请选择部署配置中的对象存储")
 }
 
-func (e StorageEndpoint) Account() rustfsiam.Account {
-	return rustfsiam.Account{AccessKey: e.AccessKey, SecretKey: e.SecretKey}
+func (e StorageEndpoint) Account() storageiam.Account {
+	return storageiam.Account{AccessKey: e.AccessKey, SecretKey: e.SecretKey}
 } // Rewrite only the configured database and storage origin; attached external volumes retain their addresses.
 func (d Defaults) ClientURLs(meta url.URL, object *url.URL, kind string) (url.URL, string) {
 	base, _ := url.Parse(d.MetaURL)

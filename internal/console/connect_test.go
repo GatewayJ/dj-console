@@ -126,7 +126,7 @@ func TestFormatAccountMode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p.Independent != tc.independent || u.Query().Get("search_path") != "jfs_team_data" || !p.ScopedS3 || p.Auth.AccessKey == endpoint.AccessKey || p.SchemaClaim == "" || p.BucketClaim == "" {
+		if p.Independent != tc.independent || u.Query().Get("search_path") != "jfs_team_data" || !p.ScopedS3 || p.Auth.AccessKey == endpoint.AccessKey || p.SchemaClaim == "" || p.Bucket != endpoint.Endpoint+"/team-data" {
 			t.Errorf("incorrect volume registration for mode %q", tc.mode)
 		}
 		if tc.independent {
@@ -151,8 +151,8 @@ func TestFormatAccountMode(t *testing.T) {
 	s.createDefaults.IndependentAccounts = &enabled
 	in := externalInput{Mode: "format", Name: "team-data", AccountMode: "shared"}
 	p, _, err := s.prepareConnection(in)
-	if err != nil || p.ScopedS3 || p.Auth.AccessKey != endpoint.AccessKey || p.Auth.SecretKey != endpoint.SecretKey {
-		t.Fatal("shared volume did not use the configured storage account")
+	if err != nil || !p.ScopedS3 || p.Auth.AccessKey == endpoint.AccessKey || p.Auth.SecretKey == endpoint.SecretKey {
+		t.Fatal("shared database login must still use a dedicated storage account")
 	}
 	in.AccountMode = ""
 	if _, _, err = s.prepareConnection(in); err == nil {

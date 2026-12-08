@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-
 	"strings"
 
 	"juicefs-console/internal/filesystem"
@@ -76,6 +75,8 @@ func (s *server) formatStorage(ctx context.Context, p, owner filesystem.Profile)
 			return e
 		}
 	}
-	_, err = s.runtime.Command(ctx, owner, "format", "format", "--no-update", "--storage", p.Storage, "--bucket", p.Bucket, owner.MetaURL, p.Name)
+	args := []string{"format", "--no-update", "--storage", p.Storage, "--bucket", p.Bucket}
+	args = append(args, p.FormatOptions.Args()...)
+	_, err = s.runtime.Command(ctx, owner, "format", append(args, owner.MetaURL, p.Name)...)
 	return err
 }

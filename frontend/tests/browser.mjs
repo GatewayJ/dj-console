@@ -67,10 +67,18 @@ try {
     submission = route.request().postDataJSON();
     await route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "form test" }) });
   };
+  await dialog.getByLabel("卷容量上限（GiB）").fill("5");
+  await dialog.getByLabel("inode 数量上限").fill("100000");
+  await dialog.getByLabel("回收站保留天数").fill("0");
+  await dialog.getByLabel("数据压缩算法").selectOption("zstd");
+  await dialog.getByLabel("数据块大小").selectOption({ label: "1 MiB" });
+  await dialog.getByLabel("启用 POSIX ACL", { exact: false }).check();
+  const formatOptions = { Capacity: 5, Inodes: 100000, TrashDays: 0, Compression: "zstd", BlockSizeKiB: 1024, EnableACL: true };
   await page.route("**/api/volumes", capture);
   await click("提交初始化", dialog);
   await dialog.getByText("form test").waitFor();
   assert.equal(submission.AccountMode, "independent");
+  assert.deepEqual(submission.FormatOptions, formatOptions);
   assert.equal(submission.MountAccess, "read-only");
   assert.ok(submission.DirectoryQuota && submission.PasswordTicket);
   await account.selectOption("shared");
@@ -78,6 +86,7 @@ try {
   await click("提交初始化", dialog);
   await dialog.getByText("form test").waitFor();
   assert.equal(submission.AccountMode, "shared");
+  assert.deepEqual(submission.FormatOptions, formatOptions);
   for (const field of ["MountAccess", "DirectoryQuota", "PasswordTicket"]) assert.ok(!(field in submission));
   await page.unroute("**/api/volumes", capture);
   await click("取消", dialog);

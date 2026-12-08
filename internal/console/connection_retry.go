@@ -3,6 +3,7 @@ package console
 import (
 	"errors"
 	"net/url"
+	"reflect"
 
 	"juicefs-console/internal/filesystem"
 	"juicefs-console/internal/postgres/pgschema"
@@ -28,6 +29,9 @@ func preserveConnection(p *filesystem.Profile, previous filesystem.Profile, uri 
 
 // Reuse the persisted resource claims and credentials when retrying a format job.
 func (s *server) resumeFormatLocked(p *filesystem.Profile, previous filesystem.Profile, ticket string) (string, error) {
+	if !reflect.DeepEqual(previous.FormatOptions, p.FormatOptions) {
+		return "", errors.New("已登记卷的创建配置与本次提交不同")
+	}
 	if previous.MountAccess != p.MountAccess || previous.DirectoryQuota != p.DirectoryQuota {
 		return "", errors.New("已登记卷的挂载权限与本次提交不同")
 	}

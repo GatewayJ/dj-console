@@ -19,6 +19,8 @@ const defaults = useResource(
     return {};
   },
 );
+const formatOptions = ref({});
+const blockSizesKiB = [64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384];
 const accountMode = ref("independent");
 const independent = computed(() => isNew && accountMode.value === "independent");
 const writable = ref(true),
@@ -87,7 +89,12 @@ async function submit() {
       Name: edit ? props.volume.Name : name.value,
       Tenant: edit ? props.volume.Tenant : tenant.value,
     };
-    if (isNew) form.AccountMode = accountMode.value;
+    if (isNew) {
+      form.AccountMode = accountMode.value;
+      form.FormatOptions = Object.fromEntries(
+        Object.entries(formatOptions.value).filter(([, value]) => value !== ""),
+      );
+    }
     if (independent.value) {
       form.PasswordTicket = (await preview(form.Name)).Ticket;
       form.MountAccess = writable.value ? "read-write" : "read-only";
@@ -153,6 +160,33 @@ const d = defaults.data,
           :required="!isNew"
         />
       </label>
+    </template>
+    <template v-if="isNew">
+      <label>卷容量上限（GiB）
+        <input name="Capacity" type="number" min="0" max="4294967296" step="1" v-model.number="formatOptions.Capacity" placeholder="0 表示无限制" />
+      </label>
+      <label>inode 数量上限
+        <input name="Inodes" type="number" min="0" :max="Number.MAX_SAFE_INTEGER" step="1" v-model.number="formatOptions.Inodes" placeholder="0 表示无限制" />
+      </label>
+      <label>回收站保留天数
+        <input name="TrashDays" type="number" min="0" max="36500" step="1" v-model.number="formatOptions.TrashDays" placeholder="默认 1 天，0 表示关闭" />
+      </label>
+      <label>数据压缩算法
+        <select name="Compression" v-model="formatOptions.Compression">
+          <option :value="undefined">默认（不压缩）</option>
+          <option value="lz4">lz4</option>
+          <option value="zstd">zstd</option>
+        </select>
+      </label>
+      <label>数据块大小
+        <select name="BlockSizeKiB" v-model="formatOptions.BlockSizeKiB">
+          <option :value="undefined">默认（4 MiB）</option>
+          <option v-for="size in blockSizesKiB" :key="size" :value="size">
+            {{ size < 1024 ? size + " KiB" : size / 1024 + " MiB" }}
+          </option>
+        </select>
+      </label>
+      <label><input type="checkbox" name="EnableACL" v-model="formatOptions.EnableACL" /> 启用 POSIX ACL（启用后无法关闭）</label>
     </template>
     <label v-if="isNew">
       挂载账号模式

@@ -297,7 +297,7 @@
               "examples": {
                 "create": {
                   "summary": "创建独立账号的文件系统（默认）",
-                  "value": {"Mode": "format", "Name": "team-data", "Tenant": "team-alpha"}
+                  "value": {"Mode": "format", "Name": "team-data", "Tenant": "team-alpha", "FormatOptions": {"Capacity": 5, "TrashDays": 14}}
                 },
                 "attach": {
                   "summary": "接入已有卷",
@@ -981,6 +981,7 @@
               "Name": {"type": "string"},
               "Tenant": {"type": "string"},
               "Endpoint": {"type": "string"},
+              "FormatOptions": {"$ref": "#/components/schemas/FormatOptions"},
               "PasswordTicket": {"type": "string", "description": "仅适用于独立账号，可使用密码预览接口返回的 Ticket。"},
               "DirectoryQuota": {"type": "boolean", "description": "独立账号可授权管理目录配额，默认为 false。"},
               "Mode": {"type": "string", "enum": ["format"]},
@@ -998,6 +999,18 @@
             }
           }
         ]
+      },
+      "FormatOptions": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "Capacity": {"type": "integer", "minimum": 0, "maximum": 4294967296, "default": 0, "description": "卷容量上限（GiB），0 表示无限制。"},
+          "Inodes": {"type": "integer", "minimum": 0, "maximum": 1152921504606846976, "default": 0, "description": "整卷 inode 数量上限，0 表示无限制。"},
+          "TrashDays": {"type": "integer", "minimum": 0, "maximum": 36500, "default": 1, "description": "回收站保留天数，0 表示关闭。"},
+          "EnableACL": {"type": "boolean", "default": false, "description": "启用 POSIX ACL，启用后无法关闭。"},
+          "Compression": {"type": "string", "enum": ["none", "lz4", "zstd"], "default": "none"},
+          "BlockSizeKiB": {"type": "integer", "enum": [64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384], "default": 4096, "description": "数据块大小（KiB）。"}
+        }
       },
       "VolumeDefaults": {
         "type": "object",

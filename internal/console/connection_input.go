@@ -15,6 +15,7 @@ const (
 )
 
 type externalInput struct {
+	FormatOptions                                                           *filesystem.FormatOptions
 	Name, Tenant, MetaURL, Password, Endpoint, Bucket, AccessKey, SecretKey string
 	Mode, AccountMode, PasswordTicket, MountAccess                          string
 	DirectoryQuota                                                          bool
@@ -57,6 +58,15 @@ func (s *server) prepareConnection(in externalInput) (filesystem.Profile, *url.U
 		in.MetaURL = base.String()
 	}
 	p := filesystem.Profile{Name: in.Name, Tenant: in.Tenant, MetaURL: in.MetaURL, Bucket: in.Bucket, MountAccess: in.MountAccess, DirectoryQuota: in.DirectoryQuota}
+	if opts := in.FormatOptions; opts != nil {
+		if !creating {
+			return filesystem.Profile{}, nil, errors.New("仅创建卷时可以指定 FormatOptions")
+		}
+		if err := opts.Validate(); err != nil {
+			return filesystem.Profile{}, nil, err
+		}
+		p.FormatOptions = *opts
+	}
 	if in.Mode == "update" && p.Bucket != "" {
 		p.Storage = "s3"
 		if in.AccessKey == "" || in.SecretKey == "" {

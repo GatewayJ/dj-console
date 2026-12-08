@@ -15,21 +15,22 @@ const (
 )
 
 type Profile struct {
-	MountAccess     string      `json:"mount_access,omitempty"`
-	DirectoryQuota  bool        `json:"directory_quota,omitempty"`
-	ScopedS3        bool        `json:"scoped_s3,omitempty"`
-	Independent     bool        `json:"independent,omitempty"`
-	SchemaClaim     string      `json:"schema_claim,omitempty"`
-	LocalMount      string      `json:"local_mount,omitempty"`
-	Auth            Credentials `json:"-"`
-	Name            string      `json:"name"`
-	Tenant          string      `json:"tenant"`
-	MetaURL         string      `json:"meta_url"`
-	Storage         string      `json:"storage,omitempty"`
-	Bucket          string      `json:"bucket,omitempty"`
-	MetaPasswordEnv string      `json:"meta_password_env,omitempty"`
-	AccessKeyEnv    string      `json:"access_key_env,omitempty"`
-	SecretKeyEnv    string      `json:"secret_key_env,omitempty"`
+	FormatOptions   FormatOptions `json:"format_options,omitzero"`
+	MountAccess     string        `json:"mount_access,omitempty"`
+	DirectoryQuota  bool          `json:"directory_quota,omitempty"`
+	ScopedS3        bool          `json:"scoped_s3,omitempty"`
+	Independent     bool          `json:"independent,omitempty"`
+	SchemaClaim     string        `json:"schema_claim,omitempty"`
+	LocalMount      string        `json:"local_mount,omitempty"`
+	Auth            Credentials   `json:"-"`
+	Name            string        `json:"name"`
+	Tenant          string        `json:"tenant"`
+	MetaURL         string        `json:"meta_url"`
+	Storage         string        `json:"storage,omitempty"`
+	Bucket          string        `json:"bucket,omitempty"`
+	MetaPasswordEnv string        `json:"meta_password_env,omitempty"`
+	AccessKeyEnv    string        `json:"access_key_env,omitempty"`
+	SecretKeyEnv    string        `json:"secret_key_env,omitempty"`
 }
 type Credentials struct {
 	Password, AccessKey, SecretKey string

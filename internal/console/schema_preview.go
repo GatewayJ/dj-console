@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"strconv"
 	"time"
 
@@ -53,10 +52,7 @@ func (s *server) previewSource(w http.ResponseWriter, r *http.Request) (postgres
 			problem(w, 400, err.Error())
 			return postgres.Login{}, postgres.PreviewTable{}, false
 		}
-		pw := p.Auth.Password
-		if pw == "" {
-			pw = os.Getenv(p.MetaPasswordEnv)
-		}
+		pw := p.MetadataPassword()
 		login = postgres.Login{URL: address, Password: pw}
 		table.Name, table.Schema = name, ""
 	}

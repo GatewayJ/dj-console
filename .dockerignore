@@ -10,3 +10,4 @@ frontend/node_modules/
 frontend/tests/
 !web/
 web/dist/
+!juicefs/

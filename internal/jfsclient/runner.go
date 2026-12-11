@@ -21,10 +21,11 @@ import (
 )
 
 type Runner struct {
-	CLI      string
-	self     string
-	cacheDir string
-	slots    chan struct{}
+	MountWorkerLauncher func(context.Context, []byte) error
+	CLI                 string
+	self                string
+	cacheDir            string
+	slots               chan struct{}
 }
 
 func NewRunner(cli, self, cacheDir string) *Runner {
@@ -56,17 +57,13 @@ func childEnv(p filesystem.Profile) []string {
 			env = append(env, k+"="+v)
 		}
 	}
-	for k, from := range map[string]string{"META_PASSWORD": p.MetaPasswordEnv, "ACCESS_KEY": p.AccessKeyEnv, "SECRET_KEY": p.SecretKeyEnv} {
-		if from != "" {
-			env = append(env, k+"="+os.Getenv(from))
-		}
-	}
 	ak, sk := "ACCESS_KEY", "SECRET_KEY"
 	// An empty S3 credential in the volume format selects the AWS provider chain.
 	if p.MountAccess == filesystem.MountReadOnly {
 		ak, sk = "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"
 	}
-	for k, v := range map[string]string{"META_PASSWORD": p.Auth.Password, ak: p.Auth.AccessKey, sk: p.Auth.SecretKey} {
+	accessKey, secretKey := p.ObjectCredentials()
+	for k, v := range map[string]string{"META_PASSWORD": p.MetadataPassword(), ak: accessKey, sk: secretKey} {
 		if v != "" {
 			env = append(env, k+"="+v)
 		}
@@ -222,6 +219,7 @@ type VolumeFeatures struct {
 
 type Setting struct {
 	Name, UUID, Storage, Bucket string
+	Shards                      int
 	VolumeFeatures
 }
 
@@ -230,27 +228,30 @@ type cliStatus struct {
 	Stat    *jfs.TrashStat
 }
 
-func (s *Runner) readStatus(ctx context.Context, p filesystem.Profile, includeTrash bool) (cliStatus, error) {
-	args := []string{"status"}
-	if includeTrash {
-		args = append(args, "--more")
-	}
+func (s *Runner) readVolumeJSON(ctx context.Context, p filesystem.Profile, result any, args ...string) error {
 	cmd := exec.CommandContext(ctx, s.CLI, append(args, p.MetaURL)...)
 	cmd.Env = childEnv(p)
 	data, err := cmd.Output()
-	var result cliStatus
 	if ctx.Err() != nil {
-		return result, ctx.Err()
+		return ctx.Err()
 	}
-	if err != nil || json.Unmarshal(data, &result) != nil || result.Setting.UUID == "" {
-		return cliStatus{}, errors.New("无法通过 JuiceFS 读取卷状态")
+	if err != nil || json.Unmarshal(data, result) != nil {
+		return errors.New("无法通过 JuiceFS 读取卷配置或统计")
 	}
-	return result, nil
+	return nil
 }
 
 func (s *Runner) MetadataSetting(ctx context.Context, p filesystem.Profile) (Setting, error) {
-	status, err := s.readStatus(ctx, p, false)
-	return status.Setting, err
+	// With no command flags the paired CLI calls meta.Load(false), prints the
+	// redacted format and exits without starting a session or loading S3.
+	var f Setting
+	if err := s.readVolumeJSON(ctx, p, &f, "config"); err != nil {
+		return Setting{}, err
+	}
+	if f.UUID == "" {
+		return Setting{}, errors.New("卷配置缺少 UUID")
+	}
+	return f, nil
 }
 
 type TrashStatus struct {
@@ -266,9 +267,12 @@ func (s *Runner) TrashStatus(ctx context.Context, p filesystem.Profile) (TrashSt
 	case <-ctx.Done():
 		return TrashStatus{}, ctx.Err()
 	}
-	status, err := s.readStatus(ctx, p, true)
-	if err != nil {
+	var status cliStatus
+	if err := s.readVolumeJSON(ctx, p, &status, "status", "--more"); err != nil {
 		return TrashStatus{}, err
+	}
+	if status.Setting.UUID == "" {
+		return TrashStatus{}, errors.New("卷配置缺少 UUID")
 	}
 	if status.Setting.Name != p.Name {
 		return TrashStatus{}, errors.New("配置的卷名与元数据中的卷名不一致")

@@ -91,8 +91,6 @@ func sdkAction(c *jfs.Client, r Request) (any, error) {
 	case "status":
 		s.Setting.Bucket = "" // endpoints may contain signed query strings
 		return s, nil
-	case "guide-storage":
-		return StorageEndpoint(s.Setting.Storage, s.Setting.Bucket), nil
 	case "session":
 		return c.SessionInfo(r.SID)
 	case "quotas":

@@ -3,9 +3,11 @@ package console
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"time"
 
@@ -91,6 +93,19 @@ func (s *server) reloadDeployment(ctx context.Context, raw []byte, expectedRevis
 			return false, fmt.Errorf("%w：%v", errConfigWrite, err)
 		}
 	}
+	s.closeMountsIf(func(m *mountSession) bool {
+		oldProfile, e1 := s.lookupLocked(m.setting.Name)
+		newProfile, e2 := next.lookupLocked(m.setting.Name)
+		if e1 != nil || e2 != nil || oldProfile != newProfile {
+			return true
+		}
+		binding, e := next.createDefaults.MountStorage(m.setting.Storage, m.setting.Bucket, m.setting.Shards)
+		if e != nil || !reflect.DeepEqual(binding, m.storage) {
+			return true
+		}
+		token, e := next.mountToken(newProfile, m.setting.UUID)
+		return e != nil || sha256.Sum256([]byte(token)) != m.token
+	})
 	reauth := s.admin != next.admin || s.passwordHash != next.passwordHash
 	if reauth {
 		s.sessions = next.sessions

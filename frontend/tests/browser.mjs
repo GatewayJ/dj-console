@@ -47,7 +47,10 @@ try {
   await heading("文件系统");
   await click("创建文件系统");
   await click("初始化 PostgreSQL + S3 卷", dialog);
-  await dialog.getByLabel("JuiceFS 卷名").fill("preview-volume");
+  const newName = dialog.getByLabel("JuiceFS 卷名");
+  await newName.fill("v".repeat(41));
+  assert.equal(await newName.evaluate((el) => el.validity.patternMismatch), true);
+  await newName.fill("preview-volume");
   await page.waitForFunction(() =>
     Boolean(document.querySelector('[name="MountPassword"]')?.value),
   );
@@ -92,7 +95,12 @@ try {
   await click("取消", dialog);
   await click("创建文件系统");
   await click("接入已有 JuiceFS 卷", dialog);
-  await dialog.locator('[name="Name"]').fill(volume);
+  const existingName = dialog.locator('[name="Name"]');
+  for (const length of [40, 41, 63, 64]) {
+    await existingName.fill("v".repeat(length));
+    assert.equal(await existingName.evaluate((el) => el.validity.patternMismatch), length > 63);
+  }
+  await existingName.fill(volume);
   await dialog.locator('[name="Tenant"]').fill("test-team");
   await dialog.locator('[name="MetaURL"]').fill(meta);
   await dialog.locator('[name="Password"]').fill(metaPassword);

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -22,6 +21,7 @@ type guideTarget struct {
 	Commands    []guideCommand
 }
 type connectionGuide struct {
+	CanSelectDirect                                                   bool `json:",omitempty"`
 	Account, Password, MetaURL, Storage, ClientMetaURL, ClientStorage string
 	MountAccess                                                       string
 	DirectoryQuota                                                    bool
@@ -58,12 +58,20 @@ func workspaceMountOptions(platform string) []string {
 }
 
 func posixMount(platform, cli, meta, password, bucket string, p filesystem.Profile) string {
-	dir := `"$HOME/mnt/` + p.Name + `"`
 	env := "META_PASSWORD=" + shellValue(password)
 	if p.MountAccess == filesystem.MountReadOnly {
 		env += " AWS_ACCESS_KEY_ID=" + shellValue(p.Auth.AccessKey) + " AWS_SECRET_ACCESS_KEY=" + shellValue(p.Auth.SecretKey)
 	}
-	lines := []string{"mkdir -p " + dir + " &&\n" + env + " " + shellValue(cli) + " mount"}
+	var opts []string
+	if bucket != "" {
+		opts = append(opts, "--bucket "+shellValue(bucket))
+	}
+	return posixMountCommand(platform, env+" "+shellValue(cli)+" mount", meta, opts, p)
+}
+
+func posixMountCommand(platform, launch, meta string, options []string, p filesystem.Profile) string {
+	dir := `"$HOME/mnt/` + p.Name + `"`
+	lines := []string{"mkdir -p " + dir + " &&\n" + launch}
 	if p.MountAccess == filesystem.MountReadOnly {
 		lines = append(lines, "--read-only")
 	}
@@ -73,9 +81,7 @@ func posixMount(platform, cli, meta, password, bucket string, p filesystem.Profi
 	for _, option := range workspaceMountOptions(platform) {
 		lines = append(lines, "--"+option)
 	}
-	if bucket != "" {
-		lines = append(lines, "--bucket "+shellValue(bucket))
-	}
+	lines = append(lines, options...)
 	return strings.Join(append(lines, shellValue(meta)+" "+dir), " \\\n  ")
 }
 
@@ -83,13 +89,12 @@ func loopback(u *url.URL) bool {
 	return u != nil && (strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), "localhost") || net.ParseIP(u.Hostname()).IsLoopback())
 }
 
-func makeGuide(p filesystem.Profile, storage jfsclient.Storage, cli string, defaults deployment.Defaults) connectionGuide {
+func makeGuide(p filesystem.Profile, format jfsclient.Setting, cli string, defaults deployment.Defaults) connectionGuide {
+	storage := jfsclient.StorageEndpoint(format.Storage, format.Bucket)
 	meta, _ := url.Parse(p.MetaURL) // validated when the profile is registered
 	object, _ := url.Parse(storage.Address)
-	password := p.Auth.Password
-	if password == "" {
-		password = os.Getenv(p.MetaPasswordEnv)
-	}
+	password := p.MetadataPassword()
+	p.Auth.AccessKey, p.Auth.SecretKey = p.ObjectCredentials()
 	g := connectionGuide{MountAccess: p.MountAccess, DirectoryQuota: p.DirectoryQuota, Account: meta.User.Username(), Password: password, MetaURL: p.MetaURL, Storage: storage.Address}
 	if g.Storage == "" {
 		g.Storage = storage.Kind
@@ -99,9 +104,24 @@ func makeGuide(p filesystem.Profile, storage jfsclient.Storage, cli string, defa
 	win := guideTarget{Label: "Windows", Help: "在已安装 JuiceFS 和 WinFsp 的 PowerShell 中执行。使用空闲盘符 J:，保持挂载终端打开。"}
 	host := guideTarget{Label: "服务器本机", Help: "在运行 Console 的服务器终端执行。", Commands: []guideCommand{{"挂载到 ~/mnt/" + p.Name, posixMount(runtime.GOOS, cli, p.MetaURL, password, "", p)}}}
 	kube := guideTarget{Label: "Kubernetes CSI"}
-	remoteMeta, bucket := defaults.ClientURLs(*meta, object, storage.Kind)
+	remoteMeta := defaults.ClientMetaURL(*meta)
+	bucket := ""
+	address := format.Bucket
+	binding, scopeErr := defaults.MountStorage(format.Storage, address, format.Shards)
+	if scopeErr != nil && storage.Address != "" && storage.Address != format.Bucket {
+		// The administrative direct guide may show the public origin of a
+		// legacy address after removing credentials from its URL.
+		address = storage.Address
+		binding, scopeErr = defaults.MountStorage(format.Storage, address, format.Shards)
+	}
+	if scopeErr == nil && binding.ClientBucket != address {
+		bucket = binding.ClientBucket
+	}
 	g.ClientMetaURL = remoteMeta.String()
 	g.ClientStorage = g.Storage
+	if scopeErr == nil {
+		g.ClientStorage = binding.ClientBucket
+	}
 	if bucket != "" {
 		object, _ = url.Parse(bucket)
 		g.ClientStorage = bucket

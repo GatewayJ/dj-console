@@ -1,15 +1,49 @@
 package main
 
 import (
+	"context"
+	"flag"
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"juicefs-console/internal/console"
+	"juicefs-console/internal/deployment"
 	"juicefs-console/internal/jfsclient"
 )
 
+func runMountWorkerLauncher(args []string) error {
+	flags := flag.NewFlagSet("mount-worker-launcher", flag.ContinueOnError)
+	path := flags.String("mount-state-dir", "", "private directory shared with the Console")
+	cli := flags.String("juicefs", "", "paired JuiceFS CLI path")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *path == "" {
+		return fmt.Errorf("mount-worker-launcher requires -mount-state-dir")
+	}
+	dir, err := deployment.MountStateDir(*path, "")
+	if err != nil {
+		return err
+	}
+	bin, err := jfsclient.ResolveCLI(*cli)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return jfsclient.ServeMountWorkerLauncher(ctx, dir, bin)
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "mount-worker-launcher" {
+		if err := runMountWorkerLauncher(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "storage-worker" {
 		if jfsclient.StorageWorker() != nil {
 			os.Exit(1)

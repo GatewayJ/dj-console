@@ -6,13 +6,18 @@ JUICEFS_CLI ?= $(if $(wildcard bin/juicefs),$(abspath bin/juicefs),juicefs)
 CONFIG ?= console.json
 OUTPUT ?= bin/juicefs-console
 TAGS = nowebdav,nosqlite,nogspt,nogateway,nocos,nobos,nohdfs,noibmcos,noobs,nooss,noqingstor,nosftp,noswift,noazure,nogs,noufile,nob2,nonfs,nodragonfly,nomysql,notikv,nobadger,noetcd,nocifs,nostorj,noqiniu,notos,noks3
-.PHONY: build frontend backend image test smoke smoke-ui run
+.PHONY: build frontend cli backend image test smoke smoke-ui smoke-rpc run
 frontend/node_modules/.installed: frontend/package.json frontend/package-lock.json
 	npm --prefix frontend ci --ignore-scripts --no-audit --no-fund
 	@touch $@
 frontend: frontend/node_modules/.installed
 	npm --prefix frontend run build
-build: frontend
+CLI_OUTPUT ?= bin/juicefs
+CLI_TAGS ?=
+cli:
+	PYTHONDONTWRITEBYTECODE=1 python3 juicefs/build.py --go "$(GO)" --tags "$(strip $(CLI_TAGS))" --output "$(CLI_OUTPUT)"
+
+build: frontend cli
 	$(MAKE) backend
 
 backend:
@@ -22,6 +27,7 @@ image:
 	$(DOCKER) build $(if $(PLATFORM),--platform "$(PLATFORM)") --tag "$(IMAGE)" .
 
 test: frontend
+	PYTHONDONTWRITEBYTECODE=1 python3 juicefs/build.py --go "$(GO)" --tags "$(strip $(CLI_TAGS))" --test
 	npm --prefix frontend test
 	$(GO) test -tags "$(TAGS)" ./...
 run: build
@@ -31,3 +37,6 @@ smoke: build
 
 smoke-ui: build
 	JUICEFS_BROWSER_SMOKE=1 JUICEFS_CLI="$(JUICEFS_CLI)" python3 tests/smoke.py
+
+smoke-rpc: build
+	JUICEFS_CLI="$(JUICEFS_CLI)" python3 tests/rpc_mount.py

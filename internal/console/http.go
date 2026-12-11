@@ -64,6 +64,8 @@ func (s *server) routes() http.Handler {
 	static := http.FileServerFS(web.Files())
 	root := http.NewServeMux()
 	root.Handle("GET /", static)
+	root.HandleFunc("POST /mount/v1/{name}/open", s.mountHTTP)
+	root.HandleFunc("POST /mount/v1/{name}/{id}/{op}", s.mountHTTP)
 	root.HandleFunc("GET /swagger/openapi.json", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(openAPI)

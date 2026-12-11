@@ -34,6 +34,7 @@ func (s *server) registerVolumes(mux routeRegistrar) {
 	for _, view := range []string{"features", "services", "connection", "performance", "history", "trash-status", "status", "quotas", "session", "browse", "summary", "acl"} {
 		mux.HandleFunc("GET /api/volumes/{name}/"+view, s.require(func(w http.ResponseWriter, r *http.Request) { s.inspect(w, r, view) }))
 	}
+	mux.HandleFunc("POST /api/volumes/{name}/mount-token", s.require(s.issueMountToken))
 	mux.HandleFunc("GET /api/volumes/{name}/mount-guide", s.require(s.mountGuide))
 	mux.HandleFunc("POST /api/volumes/{name}/jobs", s.require(s.submitJob))
 	mux.HandleFunc("POST /api/volumes/{name}/files", s.require(s.transferFile))
@@ -51,10 +52,10 @@ func (s *server) volumeDefaults(w http.ResponseWriter, r *http.Request) {
 	if p.OffersIndependentAccounts() {
 		modes = append(modes, accountIndependent)
 	}
-	if len(p.Endpoints) > 0 {
+	if p.CanCreate() {
 		modes = append(modes, accountShared)
 	}
-	respond(w, 200, map[string]any{"CanCreate": len(modes) > 0, "AccountModes": modes, "Endpoints": options, "NamePattern": volumename.Pattern, "NameRule": volumename.Rule})
+	respond(w, 200, map[string]any{"CanCreate": len(modes) > 0, "AccountModes": modes, "Endpoints": options, "NamePattern": volumename.Pattern, "NameRule": volumename.Rule, "ExistingNamePattern": volumename.ExistingPattern, "ExistingNameRule": volumename.ExistingRule})
 }
 
 func (s *server) passwordPreview(w http.ResponseWriter, r *http.Request) {

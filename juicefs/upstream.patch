@@ -1,0 +1,794 @@
+--- a/cmd/changelog.go
++++ b/cmd/changelog.go
+@@ -54,6 +54,9 @@
+ 	removePassword(metaUri)
+ 
+ 	m := meta.NewClient(metaUri, nil)
++	if m.Name() == "djfs" {
++		defer m.Shutdown()
++	}
+ 	if format, err := m.Load(true); err != nil {
+ 		return err
+ 	} else if !format.ChangeLog {
+--- a/cmd/config.go
++++ b/cmd/config.go
+@@ -161,8 +161,16 @@
+ 
+ func config(ctx *cli.Context) error {
+ 	setup(ctx, 1)
++	if len(ctx.LocalFlagNames()) != 0 {
++		if err := requireAdminMetadata(ctx); err != nil {
++			return err
++		}
++	}
+ 	removePassword(ctx.Args().Get(0))
+ 	m := meta.NewClient(ctx.Args().Get(0), nil)
++	if m.Name() == "djfs" {
++		defer m.Shutdown()
++	}
+ 
+ 	format, err := m.Load(false)
+ 	if err != nil {
+--- a/cmd/destroy.go
++++ b/cmd/destroy.go
+@@ -32,7 +32,7 @@
+ func cmdDestroy() *cli.Command {
+ 	return &cli.Command{
+ 		Name:      "destroy",
+-		Action:    destroy,
++		Action:    nativeAdmin(destroy),
+ 		Category:  "ADMIN",
+ 		Usage:     "Destroy an existing volume",
+ 		ArgsUsage: "META-URL UUID",
+--- a/cmd/dump.go
++++ b/cmd/dump.go
+@@ -140,6 +140,11 @@
+ 
+ func dump(ctx *cli.Context) error {
+ 	setup0(ctx, 1, 2)
++	if ctx.Bool("keep-secret-key") {
++		if err := requireAdminMetadata(ctx); err != nil {
++			return err
++		}
++	}
+ 	metaUri := ctx.Args().Get(0)
+ 	var dst string
+ 	if ctx.Args().Len() > 1 {
+@@ -150,6 +155,9 @@
+ 	metaConf := meta.DefaultConf()
+ 	metaConf.Subdir = ctx.String("subdir")
+ 	m := meta.NewClient(metaUri, metaConf)
++	if m.Name() == "djfs" {
++		defer m.Shutdown()
++	}
+ 	if _, err := m.Load(true); err != nil {
+ 		return err
+ 	}
+--- a/cmd/format.go
++++ b/cmd/format.go
+@@ -36,6 +36,7 @@
+ 	"strings"
+ 	"time"
+ 
++	"github.com/aws/aws-sdk-go-v2/aws"
+ 	"github.com/dustin/go-humanize"
+ 	"github.com/google/uuid"
+ 	"github.com/juicedata/juicefs/pkg/compress"
+@@ -50,7 +51,7 @@
+ func cmdFormat() *cli.Command {
+ 	return &cli.Command{
+ 		Name:      "format",
+-		Action:    format,
++		Action:    nativeAdmin(format),
+ 		Category:  "ADMIN",
+ 		Usage:     "Format a volume",
+ 		ArgsUsage: "META-URL NAME",
+@@ -234,6 +235,9 @@
+ }
+ 
+ func createStorage(format meta.Format) (object.ObjectStorage, error) {
++	return createStorageWithProvider(format, nil, false)
++}
++func createStorageWithProvider(format meta.Format, provider func(int) aws.CredentialsProvider, checkRead bool) (object.ObjectStorage, error) {
+ 	if err := format.Decrypt(); err != nil {
+ 		return nil, fmt.Errorf("format decrypt: %s", err)
+ 	}
+@@ -276,11 +280,22 @@
+ 		}
+ 	}
+ 
++	create := func(shard int, endpoint string) (object.ObjectStorage, error) {
++		if provider != nil {
++			store, err := object.NewS3WithProvider(format.Storage, endpoint, provider(shard))
++			if err == nil && checkRead {
++				err = checkReadableBucket(store, format.Name)
++			}
++			return store, err
++		}
++		return object.CreateStorage(strings.ToLower(format.Storage), endpoint, format.AccessKey, format.SecretKey, format.SessionToken)
++	}
+ 	if format.Shards > 1 {
+-		blob, err = object.NewSharded(strings.ToLower(format.Storage), format.Bucket, format.AccessKey, format.SecretKey, format.SessionToken, format.Shards)
++		blob, err = object.NewShardedWithFactory(format.Bucket, format.Shards, create)
+ 	} else {
+-		blob, err = object.CreateStorage(strings.ToLower(format.Storage), format.Bucket, format.AccessKey, format.SecretKey, format.SessionToken)
+-	}
++		blob, err = create(0, format.Bucket)
++	}
++
+ 	if err != nil {
+ 		return nil, err
+ 	}
+--- a/cmd/fsck.go
++++ b/cmd/fsck.go
+@@ -32,7 +32,7 @@
+ func cmdFsck() *cli.Command {
+ 	return &cli.Command{
+ 		Name:      "fsck",
+-		Action:    fsck,
++		Action:    nativeAdmin(fsck),
+ 		Category:  "ADMIN",
+ 		Usage:     "Check consistency of a volume",
+ 		ArgsUsage: "META-URL",
+--- a/cmd/gc.go
++++ b/cmd/gc.go
+@@ -36,7 +36,7 @@
+ func cmdGC() *cli.Command {
+ 	return &cli.Command{
+ 		Name:      "gc",
+-		Action:    gc,
++		Action:    nativeAdmin(gc),
+ 		Category:  "ADMIN",
+ 		Usage:     "Garbage collector of objects in data storage",
+ 		ArgsUsage: "META-URL",
+--- a/cmd/load.go
++++ b/cmd/load.go
+@@ -38,7 +38,7 @@
+ func cmdLoad() *cli.Command {
+ 	return &cli.Command{
+ 		Name:     "load",
+-		Action:   load,
++		Action:   nativeAdmin(load),
+ 		Category: "ADMIN",
+ 		Flags: []cli.Flag{
+ 			&cli.StringFlag{
+--- a/cmd/mount.go
++++ b/cmd/mount.go
+@@ -33,6 +33,7 @@
+ 	"strings"
+ 	"time"
+ 
++	"github.com/aws/aws-sdk-go-v2/aws"
+ 	"github.com/juicedata/juicefs/pkg/object"
+ 	"github.com/prometheus/client_golang/prometheus"
+ 	"github.com/prometheus/client_golang/prometheus/collectors"
+@@ -78,7 +79,7 @@
+ 
+ # Disable metadata backup
+ $ juicefs mount redis://localhost /mnt/jfs --backup-meta 0`,
+-		Flags: expandFlags(mountFlags(), clientFlags(1.0), shareInfoFlags()),
++		Flags: expandFlags(mountFlags(), clientFlags(1.0), shareInfoFlags(), []cli.Flag{&cli.StringFlag{Name: "token-file", EnvVars: []string{"DJFS_TOKEN_FILE"}, Usage: "Volume token file for a djfs:// mount"}}),
+ 	}
+ }
+ 
+@@ -334,6 +335,22 @@
+ 
+ func getMetaConf(c *cli.Context, mp string, readOnly bool) *meta.Config {
+ 	conf := meta.DefaultConf()
++	if path := c.String("token-file"); path != "" {
++		conf.DJTokenFile = relPathToAbs([]string{path})[0]
++		if conf.DJTokenFile != path {
++			for i, a := range os.Args {
++				if i > 0 && os.Args[i-1] == "--token-file" && a == path {
++					os.Args[i] = conf.DJTokenFile
++				}
++				if a == "--token-file="+path {
++					os.Args[i] = "--token-file=" + conf.DJTokenFile
++				}
++			}
++			if os.Getenv("DJFS_TOKEN_FILE") == path {
++				os.Setenv("DJFS_TOKEN_FILE", conf.DJTokenFile)
++			}
++		}
++	}
+ 	conf.Retries = c.Int("io-retries")
+ 	conf.MaxDeletes = c.Int("max-deletes")
+ 	conf.SkipDirNlink = c.Int("skip-dir-nlink")
+@@ -460,11 +477,23 @@
+ }
+ 
+ func NewReloadableStorage(format *meta.Format, cli meta.Meta, patch func(*meta.Format)) (object.ObjectStorage, error) {
++	return newReloadableStorage(format, cli, patch, false)
++}
++
++func newReloadableStorage(format *meta.Format, cli meta.Meta, patch func(*meta.Format), checkRead bool) (object.ObjectStorage, error) {
+ 	format = format.Clone()
+ 	if patch != nil {
+ 		patch(format)
+ 	}
+-	blob, err := createStorage(*format)
++	buildStorage := createStorage
++	if source, ok := cli.(interface {
++		S3CredentialsForShard(int) aws.CredentialsProvider
++	}); ok {
++		buildStorage = func(f meta.Format) (object.ObjectStorage, error) {
++			return createStorageWithProvider(f, source.S3CredentialsForShard, checkRead)
++		}
++	}
++	blob, err := buildStorage(*format)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -479,7 +508,7 @@
+ 		old := &holder.fmt
+ 		if new.Storage != old.Storage || new.Bucket != old.Bucket || new.AccessKey != old.AccessKey || new.SecretKey != old.SecretKey || new.SessionToken != old.SessionToken || new.Tiers[0].Sc != old.Tiers[0].Sc || !reflect.DeepEqual(new.Tiers, old.Tiers) {
+ 			logger.Infof("found new configuration: storage=%q bucket=%q ak=%q storageClass=%q tiers=%v", new.Storage, new.Bucket, new.AccessKey, new.Tiers[0].Sc, new.Tiers)
+-			newBlob, err := createStorage(*new)
++			newBlob, err := buildStorage(*new)
+ 			if err != nil {
+ 				logger.Warnf("object storage: %s", err)
+ 				return
+@@ -595,6 +624,12 @@
+ 	var metaCli meta.Meta
+ 	var blob object.ObjectStorage
+ 	metaConf := getMetaConf(c, mp, c.Bool("read-only") || utils.StringContains(strings.Split(c.String("o"), ","), "ro"))
++	if strings.HasPrefix(addr, "djfs://") {
++		metaConf.DJPrefixInternal = c.Bool("prefix-internal")
++		if stage != 3 {
++			metaConf.Sid = 0
++		}
++	}
+ 	if runtime.GOOS == "windows" {
+ 		metaConf.CaseInsensi = !c.Bool("case-sensitive")
+ 	}
+@@ -603,6 +638,13 @@
+ 	// stage 3: the real service process
+ 	if stage != 1 {
+ 		metaCli = meta.NewClient(addr, metaConf)
++		if stage < 3 && metaCli.Name() == "djfs" {
++			defer func() {
++				if metaCli != nil {
++					_ = metaCli.Shutdown()
++				}
++			}()
++		}
+ 		format, err = metaCli.Load(true)
+ 		if err != nil {
+ 			return err
+@@ -612,8 +654,9 @@
+ 	chunkConf := getChunkConf(c, format)
+ 	vfsConf := getVfsConf(c, metaConf, format, chunkConf)
+ 	setFuseOption(c, format, vfsConf)
++	checkRead := stage == 0 && metaConf.ReadOnly && c.Bool("check-storage") && metaCli.Name() == "djfs"
+ 	if stage == 0 || stage == 3 {
+-		blob, err = NewReloadableStorage(format, metaCli, updateFormat(c))
++		blob, err = newReloadableStorage(format, metaCli, updateFormat(c), checkRead)
+ 		if err != nil {
+ 			return fmt.Errorf("object storage: %s", err)
+ 		}
+@@ -623,14 +666,9 @@
+ 
+ 	if stage < 3 {
+ 		// supervisor serves no user request
+-		if metaCli != nil {
+-			if err = metaCli.Shutdown(); err != nil {
+-				logger.Errorf("[pid=%d] meta shutdown: %s", os.Getpid(), err)
+-			}
+-		}
+ 		if blob != nil {
+ 			// test storage at startup to fail fast instead of throwing EIO in the middle of user's workload
+-			if c.Bool("check-storage") {
++			if c.Bool("check-storage") && !checkRead {
+ 				start := time.Now()
+ 				if err = test(context.Background(), blob); err != nil {
+ 					logger.Errorf("Object storage test failed: %s", err)
+@@ -640,6 +678,12 @@
+ 				}
+ 			}
+ 			object.Shutdown(blob)
++		}
++		if metaCli != nil {
++			if err = metaCli.Shutdown(); err != nil {
++				logger.Errorf("[pid=%d] meta shutdown: %s", os.Getpid(), err)
++			}
++			metaCli = nil
+ 		}
+ 		var foreground bool
+ 		if runtime.GOOS == "windows" || !c.Bool("background") || os.Getenv("JFS_FOREGROUND") != "" {
+--- a/cmd/quota.go
++++ b/cmd/quota.go
+@@ -183,6 +183,9 @@
+ 	removePassword(c.Args().Get(0))
+ 
+ 	m := meta.NewClient(c.Args().Get(0), nil)
++	if m.Name() == "djfs" {
++		defer m.Shutdown()
++	}
+ 	_, err := m.Load(true)
+ 	if err != nil {
+ 		logger.Fatalf("Load setting: %s", err)
+--- a/cmd/restore.go
++++ b/cmd/restore.go
+@@ -18,7 +18,7 @@
+ func cmdRestore() *cli.Command {
+ 	return &cli.Command{
+ 		Name:      "restore",
+-		Action:    restore,
++		Action:    nativeAdmin(restore),
+ 		Category:  "ADMIN",
+ 		Usage:     "restore files from trash",
+ 		ArgsUsage: "META HOUR ...",
+--- a/cmd/status.go
++++ b/cmd/status.go
+@@ -68,6 +68,9 @@
+ 	metaUrl := ctx.Args().Get(0)
+ 	removePassword(metaUrl)
+ 	m := meta.NewClient(metaUrl, nil)
++	if m.Name() == "djfs" {
++		defer m.Shutdown()
++	}
+ 
+ 	if sid := ctx.Uint64("session"); sid != 0 {
+ 		s, err := m.GetSession(sid, true)
+--- a/cmd/tier.go
++++ b/cmd/tier.go
+@@ -57,13 +57,13 @@
+ 				Name:      "set",
+ 				Usage:     "set storage tier to a file or directory",
+ 				ArgsUsage: "META-URL PATH",
+-				Action:    setTier,
++				Action:    nativeAdmin(setTier),
+ 			},
+ 			{
+ 				Name:      "restore",
+ 				Usage:     "restore objects of a file or directory",
+ 				ArgsUsage: "META-URL PATH",
+-				Action:    objRestore,
++				Action:    nativeAdmin(objRestore),
+ 			},
+ 		},
+ 		Flags: []cli.Flag{
+@@ -112,6 +112,9 @@
+ 	setup(ctx, 1)
+ 	removePassword(ctx.Args().Get(0))
+ 	m := meta.NewClient(ctx.Args().Get(0), nil)
++	if m.Name() == "djfs" {
++		defer m.Shutdown()
++	}
+ 	format, err := m.Load(true)
+ 	if err != nil {
+ 		logger.Fatalf("load setting: %s", err)
+--- a/main.go
++++ b/main.go
+@@ -17,6 +17,7 @@
+ package main
+ 
+ import (
++	"github.com/juicedata/juicefs/pkg/meta"
+ 	"os"
+ 
+ 	"github.com/juicedata/juicefs/cmd"
+@@ -26,6 +27,12 @@
+ var logger = utils.GetLogger("juicefs")
+ 
+ func main() {
++	if len(os.Args) == 2 && os.Args[1] == "djfs-meta-worker" {
++		if err := meta.ServeMountWorker(); err != nil {
++			logger.Fatal(err)
++		}
++		return
++	}
+ 	err := cmd.Main(os.Args)
+ 	if err != nil {
+ 		logger.Fatal(err)
+--- a/pkg/fuse/context.go
++++ b/pkg/fuse/context.go
+@@ -39,10 +39,12 @@
+ 
+ type fuseContext struct {
+ 	context.Context
+-	start    time.Time
+-	header   *fuse.InHeader
+-	canceled bool
+-	cancel   <-chan struct{}
++	start      time.Time
++	header     *fuse.InHeader
++	canceled   bool
++	rpcContext context.Context
++	rpcCancel  context.CancelFunc
++	cancel     <-chan struct{}
+ 
+ 	checkPermission bool
+ }
+@@ -58,6 +60,9 @@
+ func (fs *fileSystem) newContext(cancel <-chan struct{}, header *fuse.InHeader) *fuseContext {
+ 	ctx := contextPool.Get().(*fuseContext)
+ 	ctx.Context = context.Background()
++	if fs.v.Meta.Name() == "djfs" {
++		ctx.rpcContext, ctx.rpcCancel = context.WithCancel(ctx.Context)
++	}
+ 	ctx.start = time.Now()
+ 	ctx.canceled = false
+ 	ctx.cancel = cancel
+@@ -77,6 +82,10 @@
+ }
+ 
+ func releaseContext(ctx *fuseContext) {
++	if ctx.rpcCancel != nil {
++		ctx.rpcCancel()
++		ctx.rpcContext, ctx.rpcCancel = nil, nil
++	}
+ 	contextPool.Put(ctx)
+ }
+ 
+@@ -104,6 +113,10 @@
+ }
+ 
+ func (c *fuseContext) Cancel() {
++	if c.rpcCancel != nil {
++		c.rpcCancel()
++		return
++	}
+ 	c.canceled = true
+ }
+ 
+@@ -112,7 +125,7 @@
+ }
+ 
+ func (c *fuseContext) Canceled() bool {
+-	if c.canceled {
++	if c.canceled || c.rpcContext != nil && c.rpcContext.Err() != nil {
+ 		return true
+ 	}
+ 	if c.Duration() < time.Second {
+@@ -139,3 +152,9 @@
+ // func (c *fuseContext) Done() <-chan struct{} {
+ // 	return c.cancel
+ // }
++
++// RPCInterrupt provides the VFS cancellation context and the kernel interrupt
++// channel. Consumers must capture both before the FUSE context is recycled.
++func (c *fuseContext) RPCInterrupt() (context.Context, <-chan struct{}) {
++	return c.rpcContext, c.cancel
++}
+--- a/pkg/meta/backup.go
++++ b/pkg/meta/backup.go
+@@ -393,6 +393,7 @@
+ 
+ func (m *baseMeta) dumpFormat(ctx Context, opt *DumpOption, ch chan<- *dumpedResult) error {
+ 	f := m.GetFormat()
++	m.conf.redactMountBackup(&f)
+ 	if !opt.KeepSecret {
+ 		f.RemoveSecret()
+ 	}
+--- a/pkg/meta/base.go
++++ b/pkg/meta/base.go
+@@ -746,6 +746,11 @@
+ }
+ 
+ func (m *baseMeta) newSessionInfo() []byte {
++	if m.conf.remoteInfo != nil {
++		buf, _ := json.Marshal(m.conf.remoteInfo)
++		m.sessionJSON.Store(buf)
++		return buf
++	}
+ 	host, err := os.Hostname()
+ 	if err != nil {
+ 		logger.Warnf("Failed to get hostname: %s", err)
+@@ -1376,8 +1381,17 @@
+ 	}
+ }
+ 
++type remoteOSKey struct{}
++
++func clientOS(ctx Context) string {
++	if os, ok := ctx.Value(remoteOSKey{}).(string); ok {
++		return os
++	}
++	return runtime.GOOS
++}
++
+ func clearSUGID(ctx Context, cur *Attr, set *Attr) {
+-	switch runtime.GOOS {
++	switch clientOS(ctx) {
+ 	case "darwin":
+ 		if ctx.Uid() != 0 {
+ 			// clear SUID and SGID
+@@ -1592,20 +1606,20 @@
+ }
+ 
+ func (m *baseMeta) inheritGid(ctx Context, _type uint8, parentGid uint32, parentMode uint16) uint32 {
+-	if ctx.Value(CtxKey("behavior")) == "Hadoop" || runtime.GOOS == "darwin" {
++	if ctx.Value(CtxKey("behavior")) == "Hadoop" || clientOS(ctx) == "darwin" {
+ 		return parentGid
+ 	}
+-	if runtime.GOOS == "linux" && parentMode&02000 != 0 {
++	if clientOS(ctx) == "linux" && parentMode&02000 != 0 {
+ 		return parentGid
+ 	}
+ 	return ctx.Gid()
+ }
+ 
+ func (m *baseMeta) inheritMode(ctx Context, _type uint8, parentGid uint32, parentMode, childMode uint16) uint16 {
+-	if ctx.Value(CtxKey("behavior")) == "Hadoop" || runtime.GOOS == "darwin" {
++	if ctx.Value(CtxKey("behavior")) == "Hadoop" || clientOS(ctx) == "darwin" {
+ 		return childMode
+ 	}
+-	if runtime.GOOS == "linux" && parentMode&02000 != 0 {
++	if clientOS(ctx) == "linux" && parentMode&02000 != 0 {
+ 		if _type == TypeDirectory {
+ 			childMode |= 02000
+ 		} else if ctx.CheckPermission() && childMode&02010 == 02010 && ctx.Uid() != 0 {
+@@ -3425,7 +3439,7 @@
+ 	if err := m.checkQuota(ctx, int64(sum.Size), int64(sum.Dirs)+int64(sum.Files), ctx.Uid(), ctx.Gid(), parent); err != 0 {
+ 		return err
+ 	}
+-	*total = sum.Dirs + sum.Files
++	atomic.StoreUint64(total, sum.Dirs+sum.Files)
+ 	if concurrency < 1 {
+ 		concurrency = 1
+ 	}
+--- a/pkg/meta/config.go
++++ b/pkg/meta/config.go
+@@ -36,6 +36,11 @@
+ 
+ // Config for clients.
+ type Config struct {
++	DJTokenFile        string `json:"-"`
++	DJPrefixInternal   bool   `json:",omitempty"`
++	existingSchemaOnly bool
++	mountBackupBucket  string
++	remoteInfo         *SessionInfo
+ 	Retries            int
+ 	MaxDeletes         int
+ 	SkipDirNlink       int
+--- a/pkg/meta/sql.go
++++ b/pkg/meta/sql.go
+@@ -568,6 +568,18 @@
+ }
+ 
+ func (m *dbMeta) syncTable(beans ...interface{}) error {
++	if m.conf.existingSchemaOnly {
++		for _, bean := range beans {
++			ok, err := m.db.IsTableExist(bean)
++			if err != nil {
++				return err
++			}
++			if !ok {
++				return fmt.Errorf("required JuiceFS table for %T is missing", bean)
++			}
++		}
++		return nil
++	}
+ 	err := m.db.Sync2(beans...)
+ 	if err != nil && strings.Contains(err.Error(), "Duplicate key") {
+ 		err = nil
+@@ -1965,7 +1977,7 @@
+ 		m.parseAttr(&n, attr)
+ 		behavior := ctx.Value(CtxKey("behavior"))
+ 		if behavior == nil {
+-			behavior = runtime.GOOS
++			behavior = clientOS(ctx)
+ 		}
+ 		m.genLog(ctx, s, now, "CREATE(%d,%s,%d,%d,%d,%d,%d,%s,%s,%t):%d", parent, logEncode2(name), ctx.Uid(), ctx.Gid(), _type, mode, cumask, logEncode2(path), behavior, updateParent, *inode)
+ 		return nil
+@@ -5137,6 +5149,7 @@
+ 			dm.UserQuotas = nil
+ 			dm.GroupQuotas = nil
+ 		}
++		m.conf.redactMountBackup(&dm.Setting)
+ 		if !keepSecret && dm.Setting.SecretKey != "" {
+ 			dm.Setting.SecretKey = "removed"
+ 			logger.Warnf("Secret key is removed for the sake of safety")
+--- a/pkg/meta/status.go
++++ b/pkg/meta/status.go
+@@ -49,6 +49,9 @@
+ 
+ // Status retrieves the status of the filesystem
+ func Status(ctx context.Context, m Meta, trash bool, sections *Sections) error {
++	if remote, ok := m.(*rpcMeta); ok {
++		return remote.status(ctx, trash, sections)
++	}
+ 	format := m.getBase().getFormat()
+ 	if format == nil {
+ 		var err error
+--- a/pkg/meta/utils.go
++++ b/pkg/meta/utils.go
+@@ -395,15 +395,15 @@
+ 		return st
+ 	}
+ 	if attr.Typ != TypeDirectory {
+-		summary.Files++
+-		summary.Size += uint64(align4K(attr.Length))
++		atomic.AddUint64(&summary.Files, 1)
++		atomic.AddUint64(&summary.Size, uint64(align4K(attr.Length)))
+ 		if attr.Typ == TypeFile {
+-			summary.Length += attr.Length
++			atomic.AddUint64(&summary.Length, attr.Length)
+ 		}
+ 		return 0
+ 	}
+-	summary.Dirs++
+-	summary.Size += uint64(align4K(0))
++	atomic.AddUint64(&summary.Dirs, 1)
++	atomic.AddUint64(&summary.Size, uint64(align4K(0)))
+ 	concurrent := make(chan struct{}, 50)
+ 	inode = m.checkRoot(inode)
+ 	return m.getDirSummary(ctx, inode, summary, recursive, strict, concurrent, nil)
+@@ -441,6 +441,7 @@
+ 	}
+ 
+ 	var wg sync.WaitGroup
++	defer wg.Wait() // Callers may read the result as soon as this method returns.
+ 	var errCh = make(chan syscall.Errno, 1)
+ 	for _, e := range entries {
+ 		if e.Attr.Typ == TypeDirectory {
+@@ -532,6 +533,7 @@
+ 		return err
+ 	}
+ 	var wg sync.WaitGroup
++	defer wg.Wait() // Callers may read the result as soon as this method returns.
+ 	tree.Children = make([]*TreeSummary, len(entries))
+ 	errCh := make(chan syscall.Errno, 1)
+ 	var err syscall.Errno
+--- a/pkg/object/minio.go
++++ b/pkg/object/minio.go
+@@ -27,7 +27,6 @@
+ 
+ 	"github.com/aws/aws-sdk-go-v2/aws"
+ 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+-	"github.com/aws/aws-sdk-go-v2/config"
+ 	"github.com/aws/aws-sdk-go-v2/credentials"
+ 	"github.com/aws/aws-sdk-go-v2/service/s3"
+ 	smithymiddleware "github.com/aws/smithy-go/middleware"
+@@ -59,6 +58,9 @@
+ }
+ 
+ func newMinio(endpoint, accessKey, secretKey, token string) (ObjectStorage, error) {
++	return newMinioClient(endpoint, accessKey, secretKey, token, nil)
++}
++func newMinioClient(endpoint, accessKey, secretKey, token string, provider aws.CredentialsProvider) (ObjectStorage, error) {
+ 	if !strings.Contains(endpoint, "://") {
+ 		endpoint = fmt.Sprintf("http://%s", endpoint)
+ 	}
+@@ -74,19 +76,19 @@
+ 	if region == "" {
+ 		region = awsDefaultRegion
+ 	}
+-	if accessKey == "" {
+-		accessKey = os.Getenv("MINIO_ACCESS_KEY")
++	if provider == nil {
++		if accessKey == "" {
++			accessKey = os.Getenv("MINIO_ACCESS_KEY")
++		}
++		if secretKey == "" {
++			secretKey = os.Getenv("MINIO_SECRET_KEY")
++		}
++		if accessKey != "" {
++			provider = credentials.NewStaticCredentialsProvider(accessKey, secretKey, token)
++		}
+ 	}
+-	if secretKey == "" {
+-		secretKey = os.Getenv("MINIO_SECRET_KEY")
+-	}
+-	var cfg aws.Config
+-	if accessKey != "" {
+-		cfg, err = config.LoadDefaultConfig(ctx, append(defaultChecksumOpts(),
+-			config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(accessKey, secretKey, token)))...)
+-	} else {
+-		cfg, err = config.LoadDefaultConfig(ctx, defaultChecksumOpts()...)
+-	}
++	cfg, err := loadS3Config(provider)
++
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to load config: %s", err)
+ 	}
+--- a/pkg/object/s3.go
++++ b/pkg/object/s3.go
+@@ -416,17 +416,16 @@
+ 	return opts
+ }
+ 
+-func autoS3Region(bucketName, accessKey, secretKey, token string) (string, error) {
+-	var cfg aws.Config
+-	var err error
+-	if accessKey != "" {
+-		var loadOpts []func(*config.LoadOptions) error
+-		loadOpts = append(loadOpts, defaultChecksumOpts()...)
+-		loadOpts = append(loadOpts, config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(accessKey, secretKey, token)))
+-		cfg, err = config.LoadDefaultConfig(ctx, loadOpts...)
+-	} else {
+-		cfg, err = config.LoadDefaultConfig(ctx, defaultChecksumOpts()...)
+-	}
++func loadS3Config(provider aws.CredentialsProvider) (aws.Config, error) {
++	options := defaultChecksumOpts()
++	if provider != nil {
++		options = append(options, config.WithCredentialsProvider(provider))
++	}
++	return config.LoadDefaultConfig(ctx, options...)
++}
++
++func autoS3Region(bucketName string, provider aws.CredentialsProvider) (string, error) {
++	cfg, err := loadS3Config(provider)
+ 	if err != nil {
+ 		return "", err
+ 	}
+@@ -488,6 +487,29 @@
+ var OVHCompileRegexp = `^s3\.(\w*)(\.\w*)?\.cloud\.ovh\.net$`
+ 
+ func newS3(endpoint, accessKey, secretKey, token string) (ObjectStorage, error) {
++	return newS3Client(endpoint, accessKey, secretKey, token, nil)
++}
++
++func NewS3WithProvider(kind, endpoint string, provider aws.CredentialsProvider) (ObjectStorage, error) {
++	switch strings.ToLower(kind) {
++	case "s3":
++		return newS3Client(endpoint, "", "", "", provider)
++	case "minio":
++		return newMinioClient(endpoint, "", "", "", provider)
++	default:
++		return nil, fmt.Errorf("volume STS is unavailable for %s storage", kind)
++	}
++}
++
++func newS3Client(endpoint, accessKey, secretKey, token string, provider aws.CredentialsProvider) (ObjectStorage, error) {
++	if provider == nil && accessKey != "" {
++		if accessKey == "anonymous" {
++			provider = aws.AnonymousCredentials{}
++		} else {
++			provider = credentials.NewStaticCredentialsProvider(accessKey, secretKey, token)
++		}
++	}
++
+ 	if !strings.Contains(endpoint, "://") {
+ 		if len(strings.Split(endpoint, ".")) > 1 && !strings.HasSuffix(endpoint, ".amazonaws.com") {
+ 			endpoint = fmt.Sprintf("http://%s", endpoint)
+@@ -527,7 +549,7 @@
+ 		if len(hostParts) == 1 {
+ 			// take endpoint as bucketname
+ 			bucketName = hostParts[0]
+-			if region, err = autoS3Region(bucketName, accessKey, secretKey, token); err != nil {
++			if region, err = autoS3Region(bucketName, provider); err != nil {
+ 				return nil, fmt.Errorf("Can't guess your region for bucket %s: %s", bucketName, err)
+ 			}
+ 		} else {
+@@ -605,15 +627,7 @@
+ 			options.UsePathStyle = defaultPathStyle()
+ 		})
+ 	}
+-	var cfg aws.Config
+-	var loadOpts []func(*config.LoadOptions) error
+-	loadOpts = append(loadOpts, defaultChecksumOpts()...)
+-	if accessKey == "anonymous" {
+-		loadOpts = append(loadOpts, config.WithCredentialsProvider(aws.AnonymousCredentials{}))
+-	} else if accessKey != "" {
+-		loadOpts = append(loadOpts, config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(accessKey, secretKey, token)))
+-	}
+-	cfg, err = config.LoadDefaultConfig(ctx, loadOpts...)
++	cfg, err := loadS3Config(provider)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+--- a/pkg/object/sharding.go
++++ b/pkg/object/sharding.go
+@@ -226,6 +226,11 @@
+ }
+ 
+ func NewSharded(name, endpoint, ak, sk, token string, shards int) (ObjectStorage, error) {
++	return NewShardedWithFactory(endpoint, shards, func(_ int, ep string) (ObjectStorage, error) { return CreateStorage(name, ep, ak, sk, token) })
++}
++
++// NewShardedWithFactory uses the native object-to-shard mapping with a per-shard client.
++func NewShardedWithFactory(endpoint string, shards int, create func(int, string) (ObjectStorage, error)) (ObjectStorage, error) {
+ 	stores := make([]ObjectStorage, shards)
+ 	var err error
+ 	for i := range stores {
+@@ -233,7 +238,7 @@
+ 		if strings.HasSuffix(ep, "%!(EXTRA int=0)") {
+ 			return nil, fmt.Errorf("can not generate different endpoint using %s", endpoint)
+ 		}
+-		stores[i], err = CreateStorage(name, ep, ak, sk, token)
++		stores[i], err = create(i, ep)
+ 		if err != nil {
+ 			return nil, err
+ 		}

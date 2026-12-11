@@ -94,6 +94,7 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 	j := s.newJob(p.Name, action{Op: in.Mode})
 	switch in.Mode {
 	case "update":
+		s.closeMountsIf(func(m *mountSession) bool { return m.setting.Name == p.Name })
 		j.Action = "connection-update"
 		j.Detail = "已更新卷连接"
 	case "attach":

@@ -37,13 +37,16 @@ const (
 )
 
 func volumePolicy(volume string, access Access) policy {
-	arn := "arn:aws:s3:::" + volume
+	return bucketPolicy("arn:aws:s3:::"+volume, volume, access)
+}
+func bucketPolicy(arn, volume string, access Access, additionalObjectActions ...string) policy {
 	bucketActions := []string{"s3:GetBucketLocation"}
 	objectActions := []string{"s3:GetObject"}
 	if access != ReadOnly {
 		bucketActions = append(bucketActions, "s3:ListBucketMultipartUploads")
 		objectActions = append(objectActions, "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts")
 	}
+	objectActions = append(objectActions, additionalObjectActions...)
 	if access == Format {
 		bucketActions = append(bucketActions, "s3:CreateBucket")
 	}

@@ -100,10 +100,7 @@ func (s *Runner) Sync(ctx context.Context, src, dst filesystem.Profile, source, 
 		if err != nil {
 			return "", errors.New("元数据地址无效")
 		}
-		pass := side.p.Auth.Password
-		if pass == "" {
-			pass = os.Getenv(side.p.MetaPasswordEnv)
-		}
+		pass := side.p.MetadataPassword()
 		if pass != "" {
 			meta.User = url.UserPassword(meta.User.Username(), pass)
 		}

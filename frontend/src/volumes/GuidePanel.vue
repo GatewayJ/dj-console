@@ -2,8 +2,17 @@
 import { ref } from "vue";
 import CopyButton from "../components/CopyButton.vue";
 import SecretField from "../components/SecretField.vue";
-defineProps({ data: Object });
-defineEmits(["edit"]);
+const props = defineProps({ data: Object, direct: Boolean });
+function downloadToken() {
+  const blob = new Blob([props.data.Token + "\n"], { type: "text/plain" });
+  const link = document.createElement("a");
+  const href = URL.createObjectURL(blob);
+  link.href = href;
+  link.download = props.data.TokenFile;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+defineEmits(["edit", "toggle-mode"]);
 const index = ref(0);
 </script>
 <template>
@@ -12,14 +21,23 @@ const index = ref(0);
       <h2>挂载连接</h2>
       <button v-if="data.CanEdit" @click="$emit('edit')">编辑连接</button>
     </div>
-    <table class="connection-details">
+    <button v-if="data.CanSelectDirect" @click="$emit('toggle-mode')">
+      {{ direct ? "查看 Token 挂载指南" : "查看数据库直连指南（含数据库凭证）" }}
+    </button>
+    <p v-if="data.RPCUnavailable" class="error">{{ data.RPCUnavailable }}</p>
+    <table v-else class="connection-details">
       <thead>
         <tr>
           <th>项目</th>
           <th>当前卷配置</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody v-if="data.Token">
+        <tr><td>挂载地址</td><td>{{ data.ClientMetaURL }}</td></tr>
+        <tr><td>对象存储</td><td>{{ data.ClientStorage }}</td></tr>
+        <tr><td>卷 Token</td><td><button @click="downloadToken">下载 Token 文件</button></td></tr>
+      </tbody>
+      <tbody v-else>
         <tr
           v-for="[label, value] in [
             ['元数据地址（服务器）', data.MetaURL],
@@ -61,7 +79,7 @@ const index = ref(0);
       </tbody>
     </table>
   </section>
-  <section class="panel">
+  <section v-if="data.Targets?.length" class="panel">
     <h2>挂载命令</h2>
     <label class="guide-select">
       执行位置

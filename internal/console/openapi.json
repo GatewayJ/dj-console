@@ -8,6 +8,10 @@
   "tags": [{"name": "会话"}, {"name": "部署"}, {"name": "卷"}, {"name": "文件"}, {"name": "任务"}, {"name": "CLI"}],
   "security": [{"adminSession": []}],
   "paths": {
+    "/api/volumes/{name}/mount-token": {
+      "parameters": [{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],
+      "post": {"summary":"获取卷的 RPC 挂载 Token","responses":{"200":{"description":"卷 Token 和挂载地址","content":{"application/json":{"schema":{"type":"object","properties":{"Token":{"type":"string"},"URL":{"type":"string"}}}}}},"401":{"description":"需要管理员登录"},"422":{"description":"当前卷无法使用 S3 STS"}}}
+    },
     "/api/session": {
       "post": {
         "tags": ["会话"],
@@ -399,7 +403,8 @@
       "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
       "get": {
         "tags": ["卷"],
-        "summary": "读取卷挂载指南和账号",
+        "summary": "读取卷挂载指南",
+        "parameters": [{"name":"mode","in":"query","schema":{"type":"string","enum":["direct"]},"description":"direct 返回管理员直连指南及相应凭证。"}],
         "responses": {
           "200": {
             "description": "成功",
@@ -1015,6 +1020,8 @@
       "VolumeDefaults": {
         "type": "object",
         "properties": {
+          "ExistingNamePattern": {"type": "string"},
+          "ExistingNameRule": {"type": "string"},
           "NamePattern": {"type": "string"},
           "NameRule": {"type": "string"},
           "CanCreate": {"type": "boolean"},
@@ -1032,6 +1039,10 @@
       "Guide": {
         "type": "object",
         "properties": {
+          "Token": {"type":"string","format":"password"},
+          "TokenFile": {"type":"string"},
+          "CanSelectDirect": {"type":"boolean"},
+          "RPCUnavailable": {"type":"string"},
           "Account": {"type": "string"},
           "MetaURL": {"type": "string"},
           "Storage": {"type": "string"},

@@ -37,13 +37,28 @@ type Credentials struct {
 	WriterSecret                   string `json:",omitempty"`
 }
 
-func EndpointID(u *url.URL) string {
+// SchemaEndpointID is also the persisted signing scope used for existing volume
+// tokens. Volume name and filesystem UUID complete that scope.
+func SchemaEndpointID(u *url.URL) string {
 	return u.Scheme + "://" + strings.ToLower(u.Host) + u.EscapedPath() + "?" + u.Query().Get("search_path")
 }
 
+// EndpointID identifies one JuiceFS metadata namespace. PostgreSQL allows
+// distinct native table prefixes in a single schema.
+func EndpointID(u *url.URL) string {
+	id := SchemaEndpointID(u)
+	if prefix := u.Query().Get("table_prefix"); u.Scheme == "postgres" && prefix != "" {
+		return "pg-table-prefix:" + url.QueryEscape(prefix) + ":" + id
+	}
+	return id
+}
+
 func Validate(p Profile) (*url.URL, error) {
-	if !volumename.Valid(p.Name) {
-		return nil, errors.New("卷名无效，" + volumename.Rule)
+	if p.MountAccess != "" && p.MountAccess != MountReadOnly && p.MountAccess != MountReadWrite {
+		return nil, errors.New("mount_access 需要填写 read-only 或 read-write")
+	}
+	if !volumename.ValidExisting(p.Name) {
+		return nil, errors.New("卷名无效，" + volumename.ExistingRule)
 	}
 	if !volumename.Valid(p.Tenant) {
 		return nil, errors.New("所属租户无效，" + volumename.Rule)

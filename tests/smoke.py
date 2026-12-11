@@ -95,11 +95,14 @@ def smoke():
                                "-k", d], env=pgenv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         cleanup.callback(lambda: (pg.terminate(), pg.wait(timeout=15)))
         for _ in range(100):
-            try:
-                with socket.create_connection(("127.0.0.1", pgport), .2):
-                    break
-            except OSError:
-                time.sleep(.1)
+            ready = subprocess.run([pgdir/"pg_isready", "-q", "-h", d, "-p", str(pgport), "-U", "tester", "-d", "postgres"])
+            if ready.returncode == 0:
+                break
+            if pg.poll() is not None:
+                raise RuntimeError("PostgreSQL exited before accepting connections")
+            time.sleep(.1)
+        else:
+            raise TimeoutError("PostgreSQL did not become ready")
         a = "test-alpha"
         meta = f"postgres://tester@127.0.0.1:{pgport}/postgres?sslmode=disable"
         subprocess.run([CLI,"format","--storage","file","--bucket",str(root/"objects"),meta,a],

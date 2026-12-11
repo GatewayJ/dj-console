@@ -84,14 +84,12 @@ async function apply(save) {
           <dd>保存卷登记和加密的连接凭证。独立账号模式也用这个账号签发卷账号。</dd>
           <dt>postgres.metadata</dt>
           <dd>
-            每个文件系统在这个数据库中使用独立的 schema
-            保存文件名、目录和权限。新建文件系统时使用这个数据库。
+            新建文件系统时，Console 在这个数据库中为每个卷创建独立的 schema。只接入已有卷时可以省略此项。
           </dd>
           <dt>object_storage</dt>
           <dd>
-            保存文件内容的 S3 服务列表，每个新卷使用自己的桶。endpoint
-            供服务器使用，client_endpoint 可填写个人电脑和 CSI
-            可访问的公网或内网地址。
+            endpoint 供 Console 访问对象存储，client_endpoint 供挂载客户端访问文件内容。
+            Token 挂载使用 STS 获取临时凭证。MinIO 默认在同一地址提供 STS，AWS 需要配置 sts.role_arn。
           </dd>
         </dl>
       </details>

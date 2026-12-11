@@ -5,13 +5,11 @@ import (
 	"crypto/cipher"
 	"errors"
 	"flag"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sync"
@@ -25,6 +23,8 @@ import (
 )
 
 type server struct {
+	mounts         mountRegistry
+	mountFiles     *mountRecords
 	configGate     sync.RWMutex
 	configPath     string
 	activeRevision string
@@ -55,10 +55,12 @@ type server struct {
 func Serve() error {
 	importDir := flag.String("import-state", "", "import legacy volume registrations into an empty catalog and exit")
 	listen := flag.String("listen", "127.0.0.1:19120", "HTTP listen address")
-	cli := flag.String("juicefs", "juicefs", "JuiceFS Community CLI path")
+	cli := flag.String("juicefs", "", "JuiceFS Community CLI path")
 	config := flag.String("config", "console.json", "deployment configuration file")
 	cert := flag.String("tls-cert", "", "TLS certificate")
 	key := flag.String("tls-key", "", "TLS private key")
+	mountDir := flag.String("mount-state-dir", "", "private directory for reconnecting live mount workers after a Console restart")
+	externalWorkers := flag.Bool("external-mount-workers", false, "launch mount workers through the external supervisor in mount-state-dir")
 	prom := flag.String("prometheus", "", "Prometheus base URL for JuiceFS client metrics")
 	flag.Parse()
 	if *prom != "" {
@@ -82,15 +84,11 @@ func Serve() error {
 		return err
 	}
 	defer os.RemoveAll(base)
-	bin, err := exec.LookPath(*cli)
-	if err != nil {
-		return fmt.Errorf("请安装 JuiceFS CLI 或使用 -juicefs 指定路径: %w", err)
-	}
-	bin, err = filepath.Abs(bin)
+	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	self, err := os.Executable()
+	bin, err := jfsclient.ResolveCLI(*cli)
 	if err != nil {
 		return err
 	}
@@ -112,6 +110,21 @@ func Serve() error {
 		return s.store.Import(ctx, *importDir)
 	}
 	if err = s.loadRecords(ctx); err != nil {
+		return err
+	}
+	dir, err := deployment.MountStateDir(*mountDir, *config)
+	if err != nil {
+		return err
+	}
+	s.mountFiles, err = openMountRecords(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { stop(); s.mounts.wait(); s.mountFiles.close() }()
+	if *externalWorkers {
+		s.runtime.MountWorkerLauncher = jfsclient.NewSocketMountWorkerLauncher(dir)
+	}
+	if err := s.restoreMounts(ctx); err != nil {
 		return err
 	}
 	site := &http.Server{Addr: *listen, Handler: s.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}
@@ -145,7 +158,9 @@ func Serve() error {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		_ = site.Shutdown(shutdown)
+		if site.Shutdown(shutdown) != nil {
+			_ = site.Close()
+		}
 	}()
 	log.Printf("监听 %s", *listen)
 	if *cert != "" {

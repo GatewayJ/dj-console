@@ -2,6 +2,11 @@ package console
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"juicefs-console/internal/deployment"
@@ -36,5 +41,22 @@ func TestCompletedFormatWithoutJobHistory(t *testing.T) {
 	}
 	if err := s.finishRegistration(context.Background(), filesystem.Profile{Name: "configured"}, "format"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestExistingPrefixedVolumeMountToken(t *testing.T) {
+	key := make([]byte, 32)
+	keyPath := filepath.Join(t.TempDir(), "signing-key")
+	if err := os.WriteFile(keyPath, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := server{stateConfig: statestore.Config{KeyFile: keyPath}}
+	p := filesystem.Profile{Name: "alpha", MetaURL: "postgres://volume@db/files?search_path=work&table_prefix=alpha"}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("dj-console/mount/v1\x00alpha\x00postgres://db/files?work\x00uuid"))
+	want := "uuid." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	got, err := s.mountToken(p, "uuid")
+	if err != nil || got != want {
+		t.Fatal("existing volume token changed", err)
 	}
 }

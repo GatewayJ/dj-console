@@ -10,13 +10,8 @@ const isNew = props.mode === "format",
 const defaults = useResource(
   () => props.mode,
   async (mode, signal) => {
-    if (isNew) return api.get("/api/volume-defaults", signal);
-    if (edit)
-      return api.get(
-        volumeURL(props.volume.Name) + "/connection",
-        signal,
-      );
-    return {};
+    if (mode !== "update") return api.get("/api/volume-defaults", signal);
+    return api.get(volumeURL(props.volume.Name) + "/connection", signal);
   },
 );
 const formatOptions = ref({});
@@ -100,7 +95,7 @@ async function submit() {
       form.MountAccess = writable.value ? "read-write" : "read-only";
       form.DirectoryQuota = directoryQuota.value;
     } else if (!isNew) Object.assign(form, { MetaURL: meta.value, Password: password.value });
-    if (defaults.data.value.Endpoints?.length) form.Endpoint = endpoint.value;
+    if (isNew && defaults.data.value.Endpoints?.length) form.Endpoint = endpoint.value;
     else if (edit && defaults.data.value.canFormat)
       Object.assign(form, {
         Bucket: bucket.value,
@@ -144,8 +139,8 @@ const d = defaults.data,
           name="Name"
           ref="input"
           v-model="name"
-          :pattern="d.NamePattern"
-          :title="d.NameRule"
+          :pattern="isNew ? d.NamePattern : d.ExistingNamePattern"
+          :title="isNew ? d.NameRule : d.ExistingNameRule"
           placeholder="例如 111 或 team-alpha"
           required
         />

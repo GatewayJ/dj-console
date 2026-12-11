@@ -46,10 +46,21 @@ func (s *server) loadRecords(ctx context.Context) error {
 	}
 	for name, endpoint := range s.records.RetiredProfiles {
 		p, ok := s.profiles[name]
-		if !ok || profileEndpoint(p) != endpoint {
-			if err := s.store.Unregister(ctx, name, ""); err != nil {
-				return err
-			}
+		if ok && profileEndpoint(p) == endpoint {
+			continue
+		}
+		replacement := ""
+		if ok && profileSchemaEndpoint(p) == endpoint {
+			// Older catalogs identified a retired prefix by database and schema
+			// only. Keep it retired when upgrading that same configured binding.
+			replacement = profileEndpoint(p)
+		}
+		if err := s.store.Unregister(ctx, name, replacement); err != nil {
+			return err
+		}
+		if replacement != "" {
+			s.records.RetiredProfiles[name] = replacement
+		} else {
 			delete(s.records.RetiredProfiles, name)
 		}
 	}
@@ -77,6 +88,7 @@ func (s *server) finishRegistration(ctx context.Context, p filesystem.Profile, a
 		if err := s.store.Unregister(ctx, p.Name, retired); err != nil {
 			return err
 		}
+		s.closeMountsIf(func(m *mountSession) bool { return m.setting.Name == p.Name })
 		delete(s.records.Connections, p.Name)
 		delete(s.samples, p.Name)
 		if retired != "" {
@@ -104,6 +116,11 @@ func (s *server) resolveMetadataPassword(p filesystem.Profile) filesystem.Profil
 func profileEndpoint(p filesystem.Profile) string {
 	u, _ := url.Parse(p.MetaURL) // Deployment profiles have already been validated.
 	return filesystem.EndpointID(u)
+}
+
+func profileSchemaEndpoint(p filesystem.Profile) string {
+	u, _ := url.Parse(p.MetaURL)
+	return filesystem.SchemaEndpointID(u)
 }
 
 func (s *server) lookupLocked(name string) (filesystem.Profile, error) {

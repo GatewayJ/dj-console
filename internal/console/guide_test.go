@@ -1,8 +1,12 @@
 package console
 
 import (
+	"encoding/json"
+	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -28,7 +32,7 @@ func TestGuideLoopback(t *testing.T) {
 	t.Setenv(p.MetaPasswordEnv, "p'$&<>")
 	defaults := deployment.Defaults{MetaURL: "postgres://owner@127.0.0.1:5432/testvol", ClientMetaEndpoint: "postgres://public.example:80?sslmode=verify-full", Endpoints: []deployment.StorageEndpoint{{Endpoint: "http://127.0.0.1:19500", ClientEndpoint: "https://objects.example"}}}
 	p.MetaURL += "?search_path=jfs_testvol&sslmode=disable"
-	storage := jfsclient.StorageEndpoint("s3", "http://127.0.0.1:19500/bucket?token=private")
+	storage := jfsclient.Setting{Storage: "s3", Bucket: "http://127.0.0.1:19500/bucket?token=private"}
 	g := makeGuide(p, storage, "/opt/bin/juicefs", defaults)
 	if g.Password != "p'$&<>" || g.ClientStorage != "https://objects.example/bucket" {
 		t.Fatal("invalid client credentials or bucket")
@@ -43,7 +47,7 @@ func TestGuideLoopback(t *testing.T) {
 		t.Fatal("server mount should use local endpoint")
 	}
 	loopbackGuide := makeGuide(p, storage, "juicefs", deployment.Defaults{})
-	fileGuide := makeGuide(p, jfsclient.Storage{Kind: "file"}, "juicefs", defaults)
+	fileGuide := makeGuide(p, jfsclient.Setting{Storage: "file"}, "juicefs", defaults)
 	for _, label := range []string{"Linux", "macOS", "Windows"} {
 		if len(guideCommands(t, loopbackGuide, label)) != 0 || len(guideCommands(t, fileGuide, label)) != 0 {
 			t.Fatalf("%s should not receive an unreachable mount command", label)
@@ -57,7 +61,7 @@ func TestGuideLoopback(t *testing.T) {
 
 func TestGuideRemoteCSI(t *testing.T) {
 	p := filesystem.Profile{Name: "testvol", MetaURL: "rediss://tenant@redis.example:6379/0", Auth: filesystem.Credentials{Password: "test/%@:'"}}
-	g := makeGuide(p, jfsclient.Storage{Kind: "s3", Address: "https://storage.example/bucket"}, "juicefs", deployment.Defaults{})
+	g := makeGuide(p, jfsclient.Setting{Storage: "s3", Bucket: "https://storage.example/bucket"}, "juicefs", deployment.Defaults{})
 	csi := guideCommands(t, g, "Kubernetes CSI")
 	if len(guideCommands(t, g, "Linux")) != 1 || len(csi) != 1 {
 		t.Fatal("direct routing")
@@ -71,7 +75,7 @@ func TestGuideRemoteCSI(t *testing.T) {
 
 func TestGuideWorkspaceMountOptions(t *testing.T) {
 	p := filesystem.Profile{Name: "shared", MetaURL: "redis://cache.example/0"}
-	g := makeGuide(p, jfsclient.Storage{Kind: "s3", Address: "https://s3.example/vol"}, "/opt/bin/juicefs", deployment.Defaults{})
+	g := makeGuide(p, jfsclient.Setting{Storage: "s3", Bucket: "https://s3.example/vol"}, "/opt/bin/juicefs", deployment.Defaults{})
 	for _, tc := range []struct{ label, buffer string }{
 		{"Linux", "64"}, {"macOS", "300"}, {"Kubernetes CSI", "64"},
 	} {
@@ -104,7 +108,7 @@ func TestGuideWorkspaceMountOptions(t *testing.T) {
 
 func TestReadOnlyMountGuideCredentials(t *testing.T) {
 	p := filesystem.Profile{Name: "guide-test", MountAccess: filesystem.MountReadOnly, DirectoryQuota: true, MetaURL: "postgres://reader@db.example/work", Auth: filesystem.Credentials{Password: "mount-password", AccessKey: "reader-key", SecretKey: "reader-secret", WriterSecret: "server-only-secret"}}
-	guide := makeGuide(p, jfsclient.Storage{Kind: "s3", Address: "https://storage.example/volume"}, "juicefs", deployment.Defaults{})
+	guide := makeGuide(p, jfsclient.Setting{Storage: "s3", Bucket: "https://storage.example/volume"}, "juicefs", deployment.Defaults{})
 	for _, target := range guide.Targets {
 		text := target.Commands[0].Text
 		flag := "--read-only"
@@ -117,5 +121,69 @@ func TestReadOnlyMountGuideCredentials(t *testing.T) {
 	}
 	if !guide.DirectoryQuota {
 		t.Error("missing delegated directory quota")
+	}
+}
+
+func TestTokenGuideUsesVolumeMountOptions(t *testing.T) {
+	volume := filesystem.Profile{Name: "shared", MetaURL: "postgres://private.test/volume", MountAccess: filesystem.MountReadOnly}
+	for _, target := range tokenGuideTargets(volume, "djfs://console.example/shared", "shared.token") {
+		cmd := target.Commands[0].Text
+		if !strings.Contains(cmd, "--read-only") || !strings.Contains(cmd, "--token-file") || !strings.Contains(cmd, "djfs://console.example/shared") || strings.Contains(cmd, "private.test") {
+			t.Fatalf("%s guide contains incorrect mount arguments", target.Label)
+		}
+		if target.Label == "macOS" && !strings.Contains(cmd, "auto_cache") {
+			t.Error("missing macFUSE cache option")
+		}
+	}
+}
+
+func TestUnmanagedStorageGuideRequiresExplicitDirectMode(t *testing.T) {
+	metaURL := "postgres://manager@db.example/files"
+	profile := filesystem.Profile{Name: "shared", MetaURL: metaURL, Auth: filesystem.Credentials{Password: "example-database-password"}}
+	cli := filepath.Join(t.TempDir(), "juicefs")
+	command := `#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = config ] && [ "$2" = postgres://manager@db.example/files ] || exit 1
+printf '%s' '{"Name":"shared","UUID":"uuid","Storage":"s3","Bucket":"https://other-storage.example/team"}'
+`
+	if err := os.WriteFile(cli, []byte(command), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := server{runtime: &jfsclient.Runner{CLI: cli}, profiles: map[string]filesystem.Profile{"shared": profile}}
+	for _, direct := range []bool{false, true} {
+		path := "/api/volumes/shared/mount-guide"
+		if direct {
+			path += "?mode=direct"
+		}
+		r := httptest.NewRequest("GET", path, nil)
+		r.SetPathValue("name", "shared")
+		w := httptest.NewRecorder()
+		s.mountGuide(w, r)
+		var result struct {
+			Password, MetaURL, RPCUnavailable string
+			CanSelectDirect                   bool
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 || !result.CanSelectDirect {
+			t.Fatalf("could not read mount guide in mode direct=%v", direct)
+		}
+		if direct {
+			if result.Password != profile.Auth.Password || result.MetaURL != metaURL {
+				t.Error("missing direct guide for the existing deployment")
+			}
+		} else if result.RPCUnavailable == "" || strings.Contains(w.Body.String(), profile.Auth.Password) || strings.Contains(w.Body.String(), metaURL) {
+			t.Error("default guide must report the missing managed storage endpoint without credentials")
+		}
+	}
+}
+
+func TestDirectMinioGuideUsesNativeShardRegion(t *testing.T) {
+	p := filesystem.Profile{Name: "shared", MetaURL: "postgres://reader@db.example/files"}
+	d := deployment.Defaults{Endpoints: []deployment.StorageEndpoint{{Endpoint: "http://minio:9000", ClientEndpoint: "https://objects.example"}}}
+	f := jfsclient.Setting{Storage: "minio", Bucket: "minio:9000/minio/team-%d?region=eu-west-1", Shards: 2}
+	g := makeGuide(p, f, "juicefs", d)
+	for _, label := range []string{"Linux", "macOS", "Windows", "Kubernetes CSI"} {
+		cmd := guideCommands(t, g, label)
+		if len(cmd) != 1 || !strings.Contains(cmd[0].Text, "https://objects.example/team-%d?region=eu-west-1") {
+			t.Errorf("%s direct mount lost the public shard address or region", label)
+		}
 	}
 }

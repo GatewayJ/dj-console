@@ -75,11 +75,16 @@ func (p deploymentPostgres) resolve(cfg *Config) error {
 			return fmt.Errorf("postgres.client_endpoint: %w", err)
 		}
 	}
-	if p.Metadata == nil && len(cfg.ObjectStorage) == 0 && cfg.IndependentAccounts == nil && p.ClientEndpoint == "" {
-		return nil
-	}
 	if p.Metadata == nil {
-		return errors.New("创建文件系统需要配置 postgres.metadata")
+		if cfg.IndependentAccounts != nil || p.ClientEndpoint != "" {
+			return errors.New("配置 PostgreSQL 建卷选项需要提供 postgres.metadata")
+		}
+		if len(cfg.ObjectStorage) > 0 {
+			// Existing volumes carry their own PostgreSQL connection. Their S3
+			// issuer can be configured without granting volume creation access.
+			cfg.CreateDefaults = &Defaults{Endpoints: cfg.ObjectStorage}
+		}
+		return nil
 	}
 	meta, err := p.Metadata.address(*base, "metadata")
 	if err != nil {

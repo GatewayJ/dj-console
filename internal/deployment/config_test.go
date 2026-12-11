@@ -34,3 +34,17 @@ func TestSharedPostgresEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestExistingVolumesUseSTSWithoutCreateDatabase(t *testing.T) {
+	cfg, err := Parse([]byte(`{"postgres":{"endpoint":"postgres://db.example", "console":{"database":"catalog", "username":"console", "password":"catalog-only"}}, "object_storage":[{"endpoint":"http://minio:9000", "access_key":"issuer", "secret_key":"storage-only"}]}`))
+	if err != nil || cfg.CreateDefaults == nil {
+		t.Fatal("existing volumes need only their own metadata connection", err)
+	}
+	d := cfg.CreateDefaults
+	if err := d.Validate(); err != nil || d.CanCreate() || d.OffersIndependentAccounts() {
+		t.Fatal("invalid attach-only configuration", err)
+	}
+	if _, err := d.MountStorage("s3", "http://minio:9000/existing", 0); err != nil {
+		t.Fatal(err)
+	}
+}

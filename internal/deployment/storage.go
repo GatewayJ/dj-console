@@ -19,22 +19,29 @@ type Defaults struct {
 }
 
 type StorageEndpoint struct {
-	Name           string `json:"name,omitempty"`
-	Endpoint       string `json:"endpoint"`
-	ClientEndpoint string `json:"client_endpoint,omitempty"`
-	AccessKey      string `json:"access_key"`
-	SecretKey      string `json:"secret_key"`
+	Name           string               `json:"name,omitempty"`
+	Endpoint       string               `json:"endpoint"`
+	ClientEndpoint string               `json:"client_endpoint,omitempty"`
+	AccessKey      string               `json:"access_key"`
+	SecretKey      string               `json:"secret_key"`
+	STS            storageiam.STSConfig `json:"sts,omitzero"`
+}
+
+func (d Defaults) CanCreate() bool {
+	return d.MetaURL != "" && len(d.Endpoints) > 0
 }
 
 func (d Defaults) OffersIndependentAccounts() bool {
-	return len(d.Endpoints) > 0 && (d.IndependentAccounts == nil || *d.IndependentAccounts)
+	return d.CanCreate() && (d.IndependentAccounts == nil || *d.IndependentAccounts)
 }
 
 func (d *Defaults) Validate() error {
-	p := filesystem.Profile{Name: "default", Tenant: "default", MetaURL: d.MetaURL}
-	u, err := filesystem.Validate(p)
-	if err != nil || u.Scheme != "postgres" {
-		return errors.New("postgres.metadata 需要有效的 PostgreSQL 连接")
+	if d.MetaURL != "" {
+		p := filesystem.Profile{Name: "default", Tenant: "default", MetaURL: d.MetaURL}
+		u, err := filesystem.Validate(p)
+		if err != nil || u.Scheme != "postgres" {
+			return errors.New("postgres.metadata 需要有效的 PostgreSQL 连接")
+		}
 	}
 	if len(d.Endpoints) == 0 {
 		return errors.New("请在 object_storage 配置至少一个对象存储")
@@ -53,6 +60,12 @@ func (d *Defaults) Validate() error {
 				return fmt.Errorf("object_storage[%d].client_endpoint %w", i, err)
 			}
 		}
+		if e.STS.Endpoint != "" {
+			e.STS.Endpoint, err = canonicalEndpoint(e.STS.Endpoint)
+			if err != nil {
+				return fmt.Errorf("object_storage[%d].sts.endpoint %w", i, err)
+			}
+		}
 		if seen[e.Endpoint] {
 			return fmt.Errorf("object_storage[%d] 的地址重复", i)
 		}
@@ -69,10 +82,18 @@ func canonicalEndpoint(address string) (string, error) {
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || (u.EscapedPath() != "" && u.EscapedPath() != "/") || u.RawQuery != "" || u.ForceQuery || strings.Contains(address, "#") {
 		return "", errors.New("需要填写 HTTP(S) 服务地址")
 	}
-	return u.Scheme + "://" + strings.ToLower(u.Host), nil
+	host := strings.ToLower(u.Host)
+	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
+		host = strings.TrimSuffix(host, ":"+u.Port())
+	}
+	return u.Scheme + "://" + host, nil
 }
 
 func (d Defaults) EndpointFor(address string) (StorageEndpoint, error) {
+	address, err := canonicalEndpoint(address)
+	if err != nil {
+		return StorageEndpoint{}, err
+	}
 	for _, e := range d.Endpoints {
 		if e.Endpoint == address {
 			return e, nil
@@ -83,8 +104,10 @@ func (d Defaults) EndpointFor(address string) (StorageEndpoint, error) {
 
 func (e StorageEndpoint) Account() storageiam.Account {
 	return storageiam.Account{AccessKey: e.AccessKey, SecretKey: e.SecretKey}
-} // Rewrite only the configured database and storage origin; attached external volumes retain their addresses.
-func (d Defaults) ClientURLs(meta url.URL, object *url.URL, kind string) (url.URL, string) {
+}
+
+// ClientMetaURL applies the configured PostgreSQL address for direct mounts.
+func (d Defaults) ClientMetaURL(meta url.URL) url.URL {
 	base, _ := url.Parse(d.MetaURL)
 	if d.ClientMetaEndpoint != "" && base != nil && meta.Scheme == base.Scheme && strings.EqualFold(meta.Host, base.Host) && meta.Path == base.Path {
 		external, _ := url.Parse(d.ClientMetaEndpoint)
@@ -95,15 +118,5 @@ func (d Defaults) ClientURLs(meta url.URL, object *url.URL, kind string) (url.UR
 		}
 		meta.RawQuery = q.Encode()
 	}
-	if object != nil && kind == "s3" {
-		for _, ep := range d.Endpoints {
-			if ep.ClientEndpoint != "" && strings.EqualFold(ep.Endpoint, object.Scheme+"://"+object.Host) {
-				external, _ := url.Parse(ep.ClientEndpoint)
-				client := *object
-				client.Scheme, client.Host = external.Scheme, external.Host
-				return meta, client.String()
-			}
-		}
-	}
-	return meta, ""
+	return meta
 }

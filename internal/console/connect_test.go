@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"juicefs-console/internal/deployment"
@@ -71,7 +72,7 @@ func TestIndependentPasswordPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := server{cipher: cipher, createDefaults: deployment.Defaults{Endpoints: []deployment.StorageEndpoint{{Name: "test"}}}}
+	s := server{cipher: cipher, createDefaults: deployment.Defaults{MetaURL: "postgres://owner@db.example/files", Endpoints: []deployment.StorageEndpoint{{Name: "test"}}}}
 	password, ticket, err := s.previewMountPassword("111")
 	if err != nil || password == "" {
 		t.Fatal("missing numeric volume preview")
@@ -157,5 +158,26 @@ func TestFormatAccountMode(t *testing.T) {
 	in.AccountMode = ""
 	if _, _, err = s.prepareConnection(in); err == nil {
 		t.Fatal("omitted mode must not implicitly select the primary account")
+	}
+}
+
+func TestCreateAndAttachNameBoundaries(t *testing.T) {
+	s := server{createDefaults: deployment.Defaults{MetaURL: "postgres://issuer@db/files", Endpoints: []deployment.StorageEndpoint{{Endpoint: "https://store.example"}}}}
+	for _, n := range []int{2, 3, 40, 41, 63, 64} {
+		name := strings.Repeat("v", n)
+		attach := externalInput{Mode: "attach", Name: name, Tenant: "tenant", MetaURL: "postgres://reader@db/files"}
+		_, _, err := s.prepareConnection(attach)
+		if (err == nil) != (n >= 3 && n <= 63) {
+			t.Errorf("attach name with %d characters: %v", n, err)
+		}
+		_, _, err = s.prepareConnection(externalInput{Mode: "format", AccountMode: accountShared, Tenant: "tenant", Name: name})
+		if (err == nil) != (n >= 3 && n <= 40) {
+			t.Errorf("format name with %d characters: %v", n, err)
+		}
+		attach.Name, attach.Tenant = "vol", name
+		_, _, err = s.prepareConnection(attach)
+		if (err == nil) != (n >= 3 && n <= 40) {
+			t.Errorf("tenant with %d characters: %v", n, err)
+		}
 	}
 }

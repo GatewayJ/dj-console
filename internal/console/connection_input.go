@@ -28,6 +28,9 @@ func (s *server) prepareConnection(in externalInput) (filesystem.Profile, *url.U
 	}
 	independent := creating && in.AccountMode != accountShared
 	if creating {
+		if !s.createDefaults.CanCreate() {
+			return filesystem.Profile{}, nil, errors.New("创建卷需要配置 postgres.metadata 和对象存储")
+		}
 		if in.Tenant == "" {
 			in.Tenant = in.Name
 		}

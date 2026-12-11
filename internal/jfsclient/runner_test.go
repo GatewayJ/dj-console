@@ -1,8 +1,11 @@
 package jfsclient
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"juicefs-console/internal/filesystem"
 )
 
 func TestRestoreOutput(t *testing.T) {
@@ -16,5 +19,15 @@ func TestRestoreOutput(t *testing.T) {
 	b.Write([]byte(strings.Repeat("done", 64)))
 	if !b.failed {
 		t.Fatal("restore conflict was lost when output was truncated")
+	}
+}
+
+func TestReadOnlyEnvironmentCredentials(t *testing.T) {
+	t.Setenv("TEST_MOUNT_AK", "reader-key")
+	t.Setenv("TEST_MOUNT_SK", "reader-secret")
+	p := filesystem.Profile{MountAccess: filesystem.MountReadOnly, AccessKeyEnv: "TEST_MOUNT_AK", SecretKeyEnv: "TEST_MOUNT_SK"}
+	env := childEnv(p)
+	if !slices.Contains(env, "AWS_ACCESS_KEY_ID=reader-key") || !slices.Contains(env, "AWS_SECRET_ACCESS_KEY=reader-secret") || slices.Contains(env, "ACCESS_KEY=reader-key") {
+		t.Fatal("read-only static profile did not select the AWS reader credentials")
 	}
 }

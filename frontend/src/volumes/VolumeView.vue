@@ -1,4 +1,5 @@
 <script setup>
+import { ref, watch } from "vue";
 import { api, volumeURL } from "../api.js";
 import { useResource } from "../useResource.js";
 import StatusPanel from "./StatusPanel.vue";
@@ -26,9 +27,11 @@ const emit = defineEmits([
   "navigate",
 ]);
 const jobs = ["jobs", "backups"];
+const directGuide = ref(false);
+watch(() => [props.name, props.tab], () => { directGuide.value = false; });
 const { data, error, pending, refresh } = useResource(
-  () => [props.name, props.tab, props.directory, props.offset],
-  async ([name, tab, path, offset], signal) => {
+  () => [props.name, props.tab, props.directory, props.offset, directGuide.value],
+  async ([name, tab, path, offset, direct], signal) => {
     const root = volumeURL(name);
     const read = (suffix) => api.get(root + suffix, signal);
     const readJobs = (group) =>
@@ -70,7 +73,7 @@ const { data, error, pending, refresh } = useResource(
     }
     if (tab === "browse")
       return read("/browse?" + new URLSearchParams({ path, offset }));
-    if (tab === "connection") return read("/mount-guide");
+    if (tab === "connection") return read(direct ? "/mount-guide?mode=direct" : "/mount-guide");
     if (tab === "history") {
       const [points, performance] = await Promise.all([
         read("/history"),
@@ -139,6 +142,8 @@ function action(...args) {
       <GuidePanel
         v-else-if="tab === 'connection'"
         :data="data"
+        :direct="directGuide"
+        @toggle-mode="directGuide = !directGuide"
         @edit="emit('edit')"
       />
       <HistoryPanel v-else-if="tab === 'history'" :data="data" />

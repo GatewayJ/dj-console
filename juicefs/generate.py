@@ -43,9 +43,57 @@ def parameters(signature):
         pending.clear()
 
 
+def compact_fields(go_source, name):
+    """Read the pinned Attr, caller and RPCStatus declarations in wire order."""
+    body = re.search(r"^type " + name + r" struct \{(.*?)^\}", go_source, re.M | re.S).group(1)
+    result = []
+    for line in body.splitlines():
+        line = line.partition("//")[0].partition("`")[0].strip()
+        if line:
+            names, typ = line.rsplit(None, 1)
+            result.extend((field.strip(), typ) for field in names.split(","))
+    return result
+
+
+def compact_codec(name, typ, fields):
+    """Use the original MessagePack primitives for the format 2 field types."""
+    enc = [f"func encodeCompact{name}(e *msgpack.Encoder, v *{typ}) error {{",
+           f"if err := e.EncodeArrayLen({len(fields)}); err != nil {{ return err }}"]
+    dec = [f"func decodeCompact{name}(d *msgpack.Decoder, v *{typ}) error {{",
+           f"ok, err := compactReadHeader(d, v, {len(fields)})",
+           "if !ok { return err }"]
+    for field, kind in fields:
+        f = "v." + field
+        if kind.startswith("rpcPointer[") or kind == "Attr":
+            tag = kind.replace("rpcPointer[", "Pointer").rstrip("]")
+            write = f"encodeCompact{tag}(e, &{f})"
+            read = f"err = decodeCompact{tag}(d, &{f})"
+        elif kind in ("*uint32", "[]uint32"):
+            write = f"e.Encode({f})"
+            read = f"err = d.Decode(&{f})"
+        elif kind == "Ino" or kind.startswith("uint"):
+            write = f"e.EncodeUint(uint64({f}))"
+            if kind == "Ino":
+                read = f"*(*uint64)(&{f}), err = d.DecodeUint64()"
+            else:
+                read = f"{f}, err = d.Decode{kind.capitalize()}()"
+        else:
+            method = {"int64": "Int", "string": "String", "bool": "Bool"}[kind]
+            write = f"e.Encode{method}({f})"
+            read = f"{f}, err = d.Decode{kind.capitalize()}()"
+        enc.append(f"if err := {write}; err != nil {{ return err }}")
+        dec.append(f"if {read}; err != nil {{ return err }}")
+    return "\n".join(enc + ["return nil", "}"] + dec + ["return nil", "}"])
+
+
 def generate(tree):
     source = (tree / "pkg/meta/interface.go").read_text()
-    definitions = []
+    client_source = (tree / "pkg/meta/djfs_client.go").read_text()
+    status = compact_fields(client_source, "RPCStatus")
+    definitions = [compact_codec("Attr", "Attr", compact_fields(source, "Attr")),
+                   compact_codec("Caller", "caller", compact_fields(client_source, "caller"))]
+    for typ in ("Attr", "Ino"):
+        definitions.append(compact_codec("Pointer" + typ, f"rpcPointer[{typ}]", [("Present", "bool"), ("Value", typ)]))
     dispatch = []
     for op in OPERATIONS:
         match = re.search(r"^\s*" + op + r"\((.*)\) (.+)$", source, re.M)
@@ -99,20 +147,30 @@ def generate(tree):
             f"func (m *rpcMeta) {op}({args}) {result} {{\nvar reply response{op}\n{prepare}\n"
             f'err := m.call(ctx, "{op}", request{op}{{{packed}}}, &reply)\n' + "\n".join(client) + "\n}",
         ])
-        dispatch.append(f'case "{op}":\nreturn serveTyped(w, r, func(req request{op}) response{op} {{\n'
-                        f"var reply response{op}\n" + "\n".join(server) + "\nreturn reply\n})")
+        if op in ("GetAttr", "Lookup"):
+            req_fields = [a.declaration().split() for a in data]
+            out_fields = [a.declaration().split() for a in pointers]
+            definitions.append(compact_codec("Request" + op, "request" + op, req_fields))
+            definitions.append(compact_codec("Response" + op, "response" + op, status + out_fields))
+        # Decode into the same request whose output pointers the native method
+        # fills. Passing it through a closure by value makes a second heap copy.
+        dispatch.append(f'case "{op}":\nvar req request{op}\n'
+                        "if !decodeOperation(w, dec, &req) { return true }\n"
+                        f"var reply response{op}\n" + "\n".join(server) +
+                        "\nwriteValue(w, &reply)\nreturn true")
     header = '''// Code generated from JuiceFS v1.4.2 meta.Meta by generate.py. DO NOT EDIT.
 package meta
 import (
     "net/http"
     "syscall"
     "time"
+    "github.com/vmihailenco/msgpack/v5"
     aclAPI "github.com/juicedata/juicefs/pkg/acl"
 )
 '''
-    router = """func dispatchMount(native Meta, ctx Context, w http.ResponseWriter, r *http.Request, method string) bool {
-if dispatchProgress(native, ctx, w, r, method) { return true }
+    router = """func dispatchMount(native Meta, ctx Context, w http.ResponseWriter, dec *msgpack.Decoder, method string) bool {
 switch method {
 """
     (tree / "pkg/meta/djfs_generated.go").write_text(
-        header + "\n\n".join(definitions) + "\n\n" + router + "\n".join(dispatch) + "\n}\nreturn false\n}\n")
+        header + "\n\n".join(definitions) + "\n\n" + router + "\n".join(dispatch) +
+        "\n}\nreturn false\n}\n")

@@ -16,6 +16,7 @@ type Connection struct {
 }
 
 type Catalog struct {
+	MountTokens     map[string]MountTokenState
 	Connections     map[string]Connection
 	RetiredProfiles map[string]string
 }
@@ -24,6 +25,11 @@ func (s *Store) Load(ctx context.Context) (Catalog, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := Catalog{Connections: make(map[string]Connection), RetiredProfiles: make(map[string]string)}
+	tokens, err := s.loadTokens(ctx)
+	if err != nil {
+		return c, err
+	}
+	c.MountTokens = tokens
 	rows, err := s.conn.Query(ctx, "SELECT name, connection, retired_endpoint FROM "+s.table)
 	if err != nil {
 		return c, err

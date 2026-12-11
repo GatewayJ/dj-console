@@ -12,7 +12,7 @@ import (
 
 const mountWorkerIdle = 90 * time.Second
 
-// The lease belongs to the native process. Only a request from an attached
+// The lease belongs to the native session. Only a request from an attached
 // client extends it. A dropped proxy connection releases its active request
 // even when an underlying database operation takes longer to return.
 type workerLease struct {
@@ -56,25 +56,48 @@ func (l *workerLease) end() {
 	}
 }
 
+func (l *workerLease) track(ctx context.Context) (func(), bool) {
+	if !l.begin() {
+		return nil, false
+	}
+	// The stop function returns true exactly once if the caller wins
+	// the race with cancellation. Otherwise the callback owns the release.
+	detach := context.AfterFunc(ctx, l.end)
+	return func() {
+		if detach() {
+			l.end()
+		}
+	}, true
+}
+
 func (l *workerLease) watch(ctx context.Context, stop context.CancelFunc) {
-	ticker := time.NewTicker(min(l.idle, time.Second))
-	defer ticker.Stop()
 	for {
+		l.mu.Lock()
+		now := time.Now()
+		expired := l.expiredLocked(now)
+		wait := l.deadline.Sub(now)
+		if l.requests > 0 {
+			wait = l.idle
+		}
+		l.mu.Unlock()
+		if expired {
+			stop()
+			return
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
-			if l.expired() {
-				stop()
-				return
-			}
+		case <-timer.C:
 		}
 	}
 }
 
 type mountWorkerHandler struct {
-	w     *worker
-	lease *workerLease
+	w      *worker
+	lease  *workerLease
+	direct *directReads
 }
 
 func (h mountWorkerHandler) ServeHTTP(out http.ResponseWriter, r *http.Request) {
@@ -87,8 +110,14 @@ func (h mountWorkerHandler) ServeHTTP(out http.ResponseWriter, r *http.Request) 
 		http.Error(out, "worker closed", http.StatusGone)
 		return
 	}
+	if r.URL.Path == "/read-stream" {
+		h.serveReadStream(out, r)
+		return
+	}
 	if r.URL.Path == "/worker-state" {
-		if w.closing.Load() && r.Method != http.MethodDelete {
+		// HEAD keeps the Console attachment alive and PATCH can refresh STS
+		// for final object callbacks until CloseSession finishes.
+		if w.closing.Load() && r.Method == http.MethodGet {
 			http.Error(out, "worker closed", http.StatusGone)
 			return
 		}
@@ -121,13 +150,19 @@ func (h mountWorkerHandler) ServeHTTP(out http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	if !h.lease.begin() {
+	release, ok := h.lease.track(r.Context())
+	if !ok {
 		http.Error(out, "worker closed", http.StatusGone)
 		return
 	}
-	release := sync.OnceFunc(h.lease.end)
-	detach := context.AfterFunc(r.Context(), release)
-	defer func() { detach(); release() }()
+	defer release()
+	if r.URL.Path == "/NextEvent" {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		releasePoll := context.AfterFunc(w.ctx, cancel)
+		defer releasePoll()
+		r = r.WithContext(ctx)
+	}
 	w.ServeHTTP(out, r)
 }
 
@@ -135,6 +170,10 @@ func (h mountWorkerHandler) describe(out http.ResponseWriter) {
 	w := h.w
 	w.sessionMu.RLock()
 	defer w.sessionMu.RUnlock()
+	if w.ctx.Err() != nil || w.closing.Load() {
+		http.Error(out, "worker closed", http.StatusGone)
+		return
+	}
 	f, err := w.native.getBase().loadFormat(false)
 	if errors.Is(err, ErrNotFormatted) || (err == nil && !w.matchesFormat(f)) {
 		w.stop()
@@ -162,10 +201,16 @@ func (h mountWorkerHandler) describe(out http.ResponseWriter) {
 func (w *worker) closeNativeSession() error {
 	w.sessionMu.Lock()
 	defer w.sessionMu.Unlock()
-	if !w.started {
-		return nil
+	return w.closeNativeSessionLocked()
+}
+
+func (w *worker) closeNativeSessionLocked() error {
+	w.closeDirectories()
+	if w.started {
+		// Revocation and the lease watcher can both reach this path.
+		// The caller must observe the original close result in either order.
+		w.closeErr = w.native.CloseSession()
+		w.started = false
 	}
-	err := w.native.CloseSession()
-	w.started = false
-	return err
+	return w.closeErr
 }

@@ -26,7 +26,8 @@ def prepare(build, go, env):
     for directory, _, _ in os.walk(build):
         path = Path(directory)
         path.chmod(path.stat().st_mode | 0o700)
-    subprocess.run(["patch", "-s", "-p1", "-i", ROOT / "upstream.patch"], cwd=build, check=True)
+    for name in ("upstream.patch", "session.patch"):
+        subprocess.run(["patch", "-s", "-p1", "-i", ROOT / name], cwd=build, check=True)
     shutil.copytree(ROOT / "_overlay", build, dirs_exist_ok=True)
     generate(build)
     subprocess.run(["gofmt", "-w", "pkg/meta/djfs_generated.go"], cwd=build, check=True)
@@ -39,9 +40,11 @@ def main():
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--output", type=Path)
     action.add_argument("--test", action="store_true")
+    action.add_argument("--scale-client", type=Path)
     args = parser.parse_args()
     env = {**os.environ, "GOWORK": "off"}
-    output = args.output.resolve() if args.output else None
+    target = args.output or args.scale_client
+    output = target.resolve() if target else None
     if output:
         output.parent.mkdir(parents=True, exist_ok=True)
     # Keeping the build and its output on the same filesystem permits atomic replacement.
@@ -56,7 +59,11 @@ def main():
             subprocess.run([args.go, "test", *flags, "-run", "^TestDJFS", *packages], cwd=build, env=env, check=True)
         else:
             product = Path(temp) / "juicefs"
-            subprocess.run([args.go, "build", *flags, "-o", product, "."], cwd=build, env=env, check=True)
+            if args.scale_client:
+                command = [args.go, "test", "-c", *flags, "-o", product, "./pkg/fuse"]
+            else:
+                command = [args.go, "build", *flags, "-o", product, "."]
+            subprocess.run(command, cwd=build, env=env, check=True)
             os.replace(product, output)
 
 

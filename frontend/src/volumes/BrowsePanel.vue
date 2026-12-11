@@ -1,8 +1,11 @@
 <script setup>
+import Skeleton from "../components/Skeleton.vue";
 import { ref, computed } from "vue";
 import { api, volumeURL, filesURL, upload } from "../api.js";
 import { bytes, stamp } from "../format.js";
 import { useResource } from "../useResource.js";
+import CopyButton from "../components/CopyButton.vue";
+import TruncatedText from "../components/TruncatedText.vue";
 import DataTable from "../components/DataTable.vue";
 import FileTools from "./FileTools.vue";
 import Modal from "../components/Modal.vue";
@@ -20,6 +23,11 @@ const emit = defineEmits([
   "refresh",
   "submitted",
 ]);
+const query = ref("");
+const files = computed(() => {
+  const term = query.value.trim().toLowerCase();
+  return (props.data.entries ?? []).filter(entry => entry.Name.toLowerCase().includes(term));
+});
 const modal = ref(""),
   entry = ref(null);
 const fullPath = (name) =>
@@ -90,7 +98,9 @@ const { data: detail, error } = useResource(
 </script>
 <template>
   <section class="panel">
-    <h2>目录浏览</h2>
+    <div class="bar"><h2>目录浏览</h2>
+      <input type="search" class="file-filter" aria-label="筛选本页文件" placeholder="筛选本页文件或目录" v-model="query" />
+    </div>
     <nav aria-label="目录路径" class="breadcrumbs">
       <template v-for="part in breadcrumbs" :key="part.path">
         <span v-if="part.path !== '/'" aria-hidden="true">/</span>
@@ -117,25 +127,29 @@ const { data: detail, error } = useResource(
     </div>
     <DataTable
       :headers="['名称', '权限', 'UID / GID', '大小', '修改时间', '操作']"
-      :rows="data.entries"
-      empty="此目录为空"
-      v-slot="{ row: x }"
+      class="metric-table" row-key="Name"
+      :rows="files"
+      :empty="query ? '本页没有匹配的文件或目录' : '此目录为空，可以上传文件或新建目录。'"
+      v-slot="{ row: x, labels }"
     >
-      <td>
+      <td :data-label="labels[0]">
         <button
           v-if="x.Directory"
-          class="link"
+          class="link folder-name" :title="x.Name + '/'"
           @click="emit('directory', fullPath(x.Name))"
         >
           {{ x.Name }}/
         </button>
-        <template v-else>{{ x.Name }}</template>
+        <TruncatedText v-else :text="x.Name" />
       </td>
-      <td>{{ x.Mode }}</td>
-      <td>{{ x.UID }} / {{ x.GID }}</td>
-      <td>{{ bytes(x.Size) }}</td>
-      <td>{{ stamp(x.Modified) }}</td>
-      <td><button @click="openEntry(x)">操作</button></td>
+      <td :data-label="labels[1]">{{ x.Mode }}</td>
+      <td :data-label="labels[2]">{{ x.UID }} / {{ x.GID }}</td>
+      <td :data-label="labels[3]">{{ bytes(x.Size) }}</td>
+      <td :data-label="labels[4]">{{ stamp(x.Modified) }}</td>
+      <td :data-label="labels[5]"><div class="actions">
+        <button @click="openEntry(x)">操作</button>
+        <CopyButton compact label="复制完整路径" :text="fullPath(x.Name)" />
+      </div></td>
     </DataTable>
     <div class="bar">
       <button
@@ -215,8 +229,14 @@ const { data: detail, error } = useResource(
         "
         :rows="detail"
       />
-      <p v-else>正在读取…</p>
+      <Skeleton v-else />
       <div class="bar"><button @click="modal = ''">关闭</button></div>
     </template>
   </Modal>
 </template>
+
+<style scoped>
+.file-filter { width: min(100%, 232px); }
+.folder-name { overflow: hidden; max-width: min(26ch, 100%); text-overflow: ellipsis; white-space: nowrap; }
+.folder-name:focus-visible { white-space: normal; }
+</style>

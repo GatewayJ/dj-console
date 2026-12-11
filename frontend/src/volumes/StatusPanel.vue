@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref } from "vue";
 import { api, volumeURL } from "../api.js";
 import { volumeSettingsValues } from "./actions.js";
 import { bytes } from "../format.js";
+import CopyButton from "../components/CopyButton.vue";
 import Metrics from "../components/Metrics.vue";
 import DataTable from "../components/DataTable.vue";
 const props = defineProps({ data: Object });
@@ -50,14 +51,17 @@ const rows = computed(() => {
 <template>
   <Metrics
     :rows="[
-      ['已用容量', bytes(data.Stat.UsedSpace)],
-      ['已用 inode', data.Stat.UsedInodes],
-      ['挂载客户端', data.Sessions?.length || 0],
+      ['已用容量', bytes(data.Stat.UsedSpace), 'database'],
+      ['已用 inode', data.Stat.UsedInodes, 'layers'],
+      ['挂载客户端', data.Sessions?.length || 0, 'network'],
     ]"
   />
   <section class="panel">
     <h2>卷配置</h2>
-    <DataTable :headers="['配置项', '当前值']" :rows="rows" />
+    <DataTable :headers="['配置项', '当前值']" :rows="rows" v-slot="{ row }">
+      <td>{{ row[0] }}</td>
+      <td>{{ row[1] }}<CopyButton v-if="row[0] === '文件系统 UUID'" compact label="复制 UUID" :text="row[1]" /></td>
+    </DataTable>
     <button :disabled="loadingSettings" @click="editSettings">
       {{ loadingSettings ? "正在读取卷设置…" : "修改卷设置" }}
     </button>

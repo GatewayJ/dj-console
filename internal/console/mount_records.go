@@ -31,6 +31,7 @@ type mountRecords struct {
 }
 
 type mountRecord struct {
+	Shared                         bool
 	Setting                        jfsclient.Setting
 	Storage                        deployment.MountStorage
 	Access                         storageiam.Access
@@ -190,6 +191,7 @@ func (s *server) restoreMounts(ctx context.Context) error {
 			// A signing-key change invalidates records encrypted by the old key.
 			// The detached worker expires independently if its key is unavailable.
 			s.mountFiles.remove(id)
+			s.mounts.metrics.finishRecovery(time.Time{})
 			continue
 		}
 		if ctx.Err() != nil {
@@ -217,6 +219,7 @@ func (s *server) retryMount(id string, record mountRecord) {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
+			s.mounts.metrics.retryRecovery()
 		}
 	}
 }
@@ -233,16 +236,20 @@ func (s *server) restoreMount(ctx context.Context, id string, record mountRecord
 	valid := err == nil && record.ProfileHash == s.mountProfileHash(p)
 	if valid {
 		token, err := s.mountToken(p, record.Setting.UUID)
-		if err != nil {
+		if err != nil && !errors.Is(err, errMountTokenRevoked) {
 			return err
 		}
 		binding, err := s.createDefaults.MountStorage(record.Setting.Storage, record.Setting.Bucket, record.Setting.Shards)
-		valid = err == nil && record.Token == sha256.Sum256([]byte(token)) && reflect.DeepEqual(binding, record.Storage)
+		valid = token != "" && err == nil && record.Token == sha256.Sum256([]byte(token)) && reflect.DeepEqual(binding, record.Storage)
 	}
 	socket := s.mountFiles.socket(id)
+	if record.Shared {
+		socket = s.runtime.Metadata.Socket
+	}
 	if !valid {
 		// Authentication is revoked even if the old worker cannot be contacted.
 		s.mountFiles.remove(id)
+		s.mounts.metrics.finishRecovery(time.Time{})
 		_ = jfsclient.StopMountWorker(ctx, socket, record.WorkerKey)
 		return nil
 	}
@@ -250,6 +257,7 @@ func (s *server) restoreMount(ctx context.Context, id string, record mountRecord
 	if errors.Is(err, jfsclient.ErrMountWorkerGone) {
 		s.mountFiles.remove(id)
 		s.mountFiles.pruneSocket(id)
+		s.mounts.metrics.finishRecovery(time.Time{})
 		return nil
 	}
 	if err != nil {
@@ -260,6 +268,7 @@ func (s *server) restoreMount(ctx context.Context, id string, record mountRecord
 		return context.Canceled
 	}
 	m := s.newMountSession(id, worker, record)
+	m.metrics.recoveredAt = time.Now().UTC()
 	if !s.publishMount(id, m, p) {
 		s.mounts.workers.Done()
 		if s.ctx.Err() != nil {
@@ -267,8 +276,10 @@ func (s *server) restoreMount(ctx context.Context, id string, record mountRecord
 			return s.ctx.Err()
 		}
 		m.close()
+		s.mounts.metrics.finishRecovery(time.Time{})
 		return nil
 	}
+	s.mounts.metrics.finishRecovery(m.metrics.recoveredAt)
 	s.watchMount(id, m, worker)
 	return nil
 }

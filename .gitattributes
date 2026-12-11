@@ -1,0 +1,2 @@
+# A unified diff prefixes unchanged lines (including tabs and blank lines) with a space.
+juicefs/*.patch whitespace=-blank-at-eol,-space-before-tab

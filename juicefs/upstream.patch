@@ -360,20 +360,12 @@
  		logger.Fatalf("load setting: %s", err)
 --- a/main.go
 +++ b/main.go
-@@ -17,6 +17,7 @@
- package main
- 
- import (
-+	"github.com/juicedata/juicefs/pkg/meta"
- 	"os"
- 
- 	"github.com/juicedata/juicefs/cmd"
-@@ -26,6 +27,12 @@
+@@ -26,6 +26,12 @@
  var logger = utils.GetLogger("juicefs")
  
  func main() {
-+	if len(os.Args) == 2 && os.Args[1] == "djfs-meta-worker" {
-+		if err := meta.ServeMountWorker(); err != nil {
++	if len(os.Args) > 1 && os.Args[1] == "djfs-meta-server" {
++		if err := runMetadataServer(os.Args[2:]); err != nil {
 +			logger.Fatal(err)
 +		}
 +		return
@@ -544,7 +536,124 @@
  	SkipDirNlink       int
 --- a/pkg/meta/sql.go
 +++ b/pkg/meta/sql.go
-@@ -568,6 +568,18 @@
+@@ -271,9 +271,10 @@
+ 
+ type dbMeta struct {
+ 	*baseMeta
+-	db    *xorm.Engine
+-	spool *sync.Pool
+-	snap  *dbSnap
++	poolLease *sqlMountLease
++	db        *xorm.Engine
++	spool     *sync.Pool
++	snap      *dbSnap
+ 
+ 	noReadOnlyTxn bool
+ 	statement     map[string]string
+@@ -412,7 +413,36 @@
+ 
+ var engineCreator = make(map[string]func(string) (*xorm.Engine, error))
+ 
++type sqlPoolOptions struct {
++	maxOpen, maxIdle, idleSeconds, lifeSeconds int
++}
++
++func (o sqlPoolOptions) apply(db *sql.DB) {
++	if o.maxOpen > 0 {
++		db.SetMaxOpenConns(o.maxOpen)
++	}
++	if o.lifeSeconds > 0 {
++		db.SetConnMaxLifetime(time.Second * time.Duration(o.lifeSeconds))
++	}
++	db.SetMaxIdleConns(o.maxIdle)
++	db.SetConnMaxIdleTime(time.Second * time.Duration(o.idleSeconds))
++}
++
++type sqlMountLease struct {
++	dirFetcher    func(*dbMeta) dirFetcher
++	readXattr     func(context.Context, Ino, string) ([]byte, error)
++	readNode      func(context.Context, *node, Ino, []byte) (bool, error)
++	release       func() error
++	parallelDumps chan struct{}
++}
++
++type sqlMountOpener func(addr, tablePrefix string, opts sqlPoolOptions) (*xorm.Engine, *sqlMountLease, error)
++
+ func newSQLMeta(driver, addr string, conf *Config) (Meta, error) {
++	return newSQLMetaWithPool(context.Background(), driver, addr, conf, nil)
++}
++
++func newSQLMetaWithPool(ctx context.Context, driver, addr string, conf *Config, open sqlMountOpener) (Meta, error) {
+ 	var searchPath string
+ 
+ 	baseUrl, queryStr, _ := strings.Cut(addr, "?")
+@@ -483,8 +513,12 @@
+ 		DirBatchNum["db"] = 4096 // SQLITE_MAX_VARIABLE_NUMBER limit
+ 	}
+ 
++	options := sqlPoolOptions{vOpenConns, vIdleConns, vIdleTime, vLifeTime}
+ 	var engine *xorm.Engine
+-	if creator, ok := engineCreator[driver]; ok {
++	var lease *sqlMountLease
++	if open != nil {
++		engine, lease, err = open(addr, tablePrefix, options)
++	} else if creator, ok := engineCreator[driver]; ok {
+ 		engine, err = creator(addr)
+ 	} else {
+ 		engine, err = xorm.NewEngine(driver, addr)
+@@ -506,8 +540,13 @@
+ 		engine.SetLogLevel(log.LOG_OFF)
+ 	}
+ 	start := time.Now()
+-	if err = engine.Ping(); err != nil {
+-		return nil, fmt.Errorf("ping database: %s", err)
++	if err = engine.PingContext(ctx); err != nil {
++		if lease != nil {
++			_ = lease.release()
++		} else {
++			_ = engine.Close()
++		}
++		return nil, fmt.Errorf("ping database: %w", err)
+ 	}
+ 	if time.Since(start) > time.Millisecond*5 {
+ 		logger.Warnf("The latency to database is too high: %s", time.Since(start))
+@@ -515,17 +554,13 @@
+ 	if searchPath != "" {
+ 		engine.SetSchema(searchPath)
+ 	}
+-	if vOpenConns > 0 {
+-		engine.DB().SetMaxOpenConns(vOpenConns)
+-	}
+-	if vLifeTime > 0 {
+-		engine.DB().SetConnMaxLifetime(time.Second * time.Duration(vLifeTime))
+-	}
+-	engine.DB().SetMaxIdleConns(vIdleConns)
+-	engine.DB().SetConnMaxIdleTime(time.Second * time.Duration(vIdleTime))
++	if lease == nil {
++		options.apply(engine.DB().DB)
++	}
+ 	engine.SetTableMapper(prefixMapper{mapper: engine.GetTableMapper(), prefix: tablePrefix})
+ 	m := &dbMeta{
+ 		baseMeta:    newBaseMeta(engine.DataSourceName(), conf),
++		poolLease:   lease,
+ 		db:          engine,
+ 		statement:   make(map[string]string),
+ 		tablePrefix: tablePrefix,
+@@ -546,6 +581,13 @@
+ 
+ func (m *dbMeta) Shutdown() error {
+ 	m.of.close()
++	if m.poolLease != nil {
++		if m.sessCtx != nil {
++			m.sessCtx.Cancel()
++		}
++		m.sessWG.Wait()
++		return m.poolLease.release()
++	}
+ 	return m.db.Close()
+ }
+ 
+@@ -568,6 +610,18 @@
  }
  
  func (m *dbMeta) syncTable(beans ...interface{}) error {
@@ -563,7 +672,172 @@
  	err := m.db.Sync2(beans...)
  	if err != nil && strings.Contains(err.Error(), "Duplicate key") {
  		err = nil
-@@ -1965,7 +1977,7 @@
+@@ -826,6 +880,10 @@
+ }
+ 
+ func (m *dbMeta) getSession(row interface{}, detail bool) (*Session, error) {
++	return m.getSessionInTxn(Background(), row, detail)
++}
++
++func (m *dbMeta) getSessionInTxn(ctx Context, row interface{}, detail bool) (*Session, error) {
+ 	var s Session
+ 	var info []byte
+ 	switch row := row.(type) {
+@@ -852,7 +910,7 @@
+ 			frows []flock
+ 			prows []plock
+ 		)
+-		err := m.roTxn(Background(), func(ses *xorm.Session) error {
++		err := m.roTxn(ctx, func(ses *xorm.Session) error {
+ 			if err := ses.Find(&srows, &sustained{Sid: s.Sid}); err != nil {
+ 				return fmt.Errorf("find sustained %d: %s", s.Sid, err)
+ 			}
+@@ -894,7 +952,7 @@
+ 			if ok, err = ses.Get(&row); err != nil {
+ 				return err
+ 			} else if ok {
+-				s, err = m.getSession(&row, detail)
++				s, err = m.getSessionInTxn(m.withMountTxn(Background(), ses), &row, detail)
+ 				return err
+ 			}
+ 		}
+@@ -905,7 +963,7 @@
+ 			if ok, err = ses.Get(&row); err != nil {
+ 				return err
+ 			} else if ok {
+-				s, err = m.getSession(&row, detail)
++				s, err = m.getSessionInTxn(m.withMountTxn(Background(), ses), &row, detail)
+ 				return err
+ 			}
+ 		}
+@@ -998,6 +1056,14 @@
+ }
+ 
+ func (m *dbMeta) setIfSmall(name string, value, diff int64) (bool, error) {
++	// All mounts check the same cleanup timestamps. A SELECT FOR UPDATE
++	// would otherwise serialize even ineligible sessions and generate WAL.
++	// Eligible updates still recheck the condition under the native row lock.
++	if m.poolLease != nil && !m.conf.ReadOnly {
++		if current, err := m.getCounter(name); err == nil && current > value-diff {
++			return false, nil
++		}
++	}
+ 	var changed bool
+ 	err := m.txn(func(s *xorm.Session) error {
+ 		changed = false
+@@ -1291,7 +1357,23 @@
+ 	return lastErr
+ }
+ 
++type mountTxnKey struct{ owner *dbMeta }
++
++// ACL, quota and case-insensitive lookups are synchronous reads inside the
++// caller's transaction. A second connection here can exhaust a bounded pool.
++func (m *dbMeta) withMountTxn(ctx Context, s *xorm.Session) Context {
++	if m.poolLease == nil {
++		return ctx
++	}
++	return ctx.WithValue(mountTxnKey{m}, s)
++}
++
+ func (m *dbMeta) roTxn(ctx context.Context, f func(s *xorm.Session) error) error {
++	if m.poolLease != nil {
++		if s, ok := ctx.Value(mountTxnKey{m}).(*xorm.Session); ok {
++			return f(s)
++		}
++	}
+ 	start := time.Now()
+ 	defer func() { m.txDist.Observe(time.Since(start).Seconds()) }()
+ 	s := m.db.NewSession()
+@@ -1353,6 +1435,11 @@
+ }
+ 
+ func (m *dbMeta) simpleTxn(ctx context.Context, f func(s *xorm.Session) error) error {
++	if m.poolLease != nil {
++		if s, ok := ctx.Value(mountTxnKey{m}).(*xorm.Session); ok {
++			return f(s)
++		}
++	}
+ 	start := time.Now()
+ 	defer func() { m.txDist.Observe(time.Since(start).Seconds()) }()
+ 	s := m.spool.Get().(*xorm.Session)
+@@ -1485,15 +1572,16 @@
+ 
+ func (m *dbMeta) doLookup(ctx Context, parent Ino, name string, inode *Ino, attr *Attr) syscall.Errno {
+ 	return errno(m.simpleTxn(ctx, func(s *xorm.Session) error {
+-		s = s.Table(&edge{})
+ 		nn := namedNode{node: node{Parent: parent}, Name: []byte(name)}
+ 		var exist bool
+ 		var err error
+-		if attr != nil {
+-			s = s.Join("INNER", &node{}, m.sqlConv("edge.inode=node.inode"))
++		if attr != nil && parent != 0 && len(name) != 0 && m.canReadMountNode(ctx) {
++			exist, err = m.poolLease.readNode(ctx, &nn.node, parent, nn.Name)
++		} else if attr != nil {
++			s = s.Table(&edge{}).Join("INNER", &node{}, m.sqlConv("edge.inode=node.inode"))
+ 			exist, err = s.Select(m.sqlConv("node.*")).Get(&nn)
+ 		} else {
+-			exist, err = s.Select("*").Get(&nn)
++			exist, err = s.Table(&edge{}).Select("*").Get(&nn)
+ 		}
+ 		if err != nil {
+ 			return err
+@@ -1508,10 +1596,21 @@
+ 	}))
+ }
+ 
++// A nested read must keep its original transaction and connection.
++func (m *dbMeta) canReadMountNode(ctx Context) bool {
++	return m.poolLease != nil && m.poolLease.readNode != nil && ctx.Value(mountTxnKey{m}) == nil
++}
++
+ func (m *dbMeta) doGetAttr(ctx Context, inode Ino, attr *Attr) syscall.Errno {
+ 	return errno(m.simpleTxn(ctx, func(s *xorm.Session) error {
+ 		var n = node{Inode: inode}
+-		ok, err := s.Get(&n)
++		var ok bool
++		var err error
++		if inode != 0 && m.canReadMountNode(ctx) {
++			ok, err = m.poolLease.readNode(ctx, &n, inode, nil)
++		} else {
++			ok, err = s.Get(&n)
++		}
+ 		if err != nil {
+ 			return err
+ 		} else if !ok {
+@@ -1524,6 +1623,7 @@
+ 
+ func (m *dbMeta) doSetAttr(ctx Context, inode Ino, set uint16, sugidclearmode uint8, attr *Attr, oldAttr *Attr) syscall.Errno {
+ 	return errno(m.txn(func(s *xorm.Session) error {
++		ctx := m.withMountTxn(ctx, s)
+ 		var cur = node{Inode: inode}
+ 		ok, err := s.ForUpdate().Get(&cur)
+ 		if err != nil {
+@@ -1619,6 +1719,7 @@
+ 
+ func (m *dbMeta) doTruncate(ctx Context, inode Ino, flags uint8, length uint64, delta *dirStat, attr *Attr, skipPermCheck bool) syscall.Errno {
+ 	return errno(m.txn(func(s *xorm.Session) error {
++		ctx := m.withMountTxn(ctx, s)
+ 		*delta = dirStat{}
+ 		nodeAttr := node{Inode: inode}
+ 		ok, err := s.ForUpdate().Get(&nodeAttr)
+@@ -1691,6 +1792,7 @@
+ 
+ func (m *dbMeta) doFallocate(ctx Context, inode Ino, mode uint8, off uint64, size uint64, delta *dirStat, attr *Attr) syscall.Errno {
+ 	return errno(m.txn(func(s *xorm.Session) error {
++		ctx := m.withMountTxn(ctx, s)
+ 		*delta = dirStat{}
+ 		nodeAttr := node{Inode: inode}
+ 		ok, err := s.ForUpdate().Get(&nodeAttr)
+@@ -1812,6 +1914,7 @@
+ 
+ func (m *dbMeta) doMknod(ctx Context, parent Ino, name string, _type uint8, mode, cumask uint16, path string, inode *Ino, attr *Attr) syscall.Errno {
+ 	return errno(m.txn(func(s *xorm.Session) error {
++		ctx := m.withMountTxn(ctx, s)
+ 		var pn = node{Inode: parent}
+ 		ok, err := s.Get(&pn)
+ 		if err != nil {
+@@ -1965,7 +2068,7 @@
  		m.parseAttr(&n, attr)
  		behavior := ctx.Value(CtxKey("behavior"))
  		if behavior == nil {
@@ -572,7 +846,144 @@
  		}
  		m.genLog(ctx, s, now, "CREATE(%d,%s,%d,%d,%d,%d,%d,%s,%s,%t):%d", parent, logEncode2(name), ctx.Uid(), ctx.Gid(), _type, mode, cumask, logEncode2(path), behavior, updateParent, *inode)
  		return nil
-@@ -5137,6 +5149,7 @@
+@@ -2069,6 +2172,7 @@
+ 	var newSpace, newInode int64
+ 	requestedTrash := trash
+ 	err := m.txn(func(s *xorm.Session) error {
++		ctx := m.withMountTxn(ctx, s)
+ 		opened = false
+ 		newSpace, newInode = 0, 0
+ 		trash = requestedTrash
+@@ -2246,6 +2350,7 @@
+ 	var n node
+ 	requestedTrash := trash
+ 	err := m.txn(func(s *xorm.Session) error {
++		ctx := m.withMountTxn(ctx, s)
+ 		trash = requestedTrash
+ 		var pn = node{Inode: parent}
+ 		ok, err := s.Get(&pn)
+@@ -2401,6 +2506,7 @@
+ 	}
+ 	requestedTrash := trash
+ 	err := m.txn(func(s *xorm.Session) error {
++		ctx := m.withMountTxn(ctx, s)
+ 		opened = false
+ 		dino = 0
+ 		newSpace, newInode = 0, 0
+@@ -2745,6 +2851,7 @@
+ 
+ func (m *dbMeta) doLink(ctx Context, inode, parent Ino, name string, attr *Attr) syscall.Errno {
+ 	return errno(m.txn(func(s *xorm.Session) error {
++		ctx := m.withMountTxn(ctx, s)
+ 		var pn = node{Inode: parent}
+ 		ok, err := s.Get(&pn)
+ 		if err != nil {
+@@ -2902,6 +3009,7 @@
+ 		var batchDelNodes map[Ino]*dNode
+ 		var invalidatedInodes map[Ino]struct{}
+ 		err := m.txn(func(s *xorm.Session) error {
++			ctx := m.withMountTxn(ctx, s)
+ 			batchDirLength, batchDirSpace, batchDirInodes = 0, 0, 0
+ 			batchFsSpace, batchFsInodes = 0, 0
+ 			batchTrashLength, batchTrashSpace, batchTrashInodes = 0, 0, 0
+@@ -3436,6 +3544,7 @@
+ 
+ func (m *dbMeta) doWrite(ctx Context, inode Ino, indx uint32, off uint32, slice Slice, mtime time.Time, numSlices *int, delta *dirStat, attr *Attr) syscall.Errno {
+ 	return errno(m.txn(func(s *xorm.Session) error {
++		ctx := m.withMountTxn(ctx, s)
+ 		*delta = dirStat{}
+ 		nodeAttr := node{Inode: inode}
+ 		ok, err := s.ForUpdate().Get(&nodeAttr)
+@@ -3494,6 +3603,7 @@
+ 	var nin, nout node
+ 	defer func() { m.of.InvalidateChunk(fout, invalidateAllChunks) }()
+ 	err := m.txn(func(s *xorm.Session) error {
++		ctx := m.withMountTxn(ctx, s)
+ 		newLength, newSpace = 0, 0
+ 		nin = node{Inode: fin}
+ 		nout = node{Inode: fout}
+@@ -3716,9 +3826,19 @@
+ 			return syscall.ENOENT
+ 		}
+ 		record := &dirStats{ino, stat.length, stat.space, stat.inodes}
+-		_, err = s.Insert(record)
+-		if err != nil && isDuplicateEntryErr(err) {
+-			_, err = s.Cols("data_length", "used_space", "used_inodes").Update(record, &dirStats{Inode: ino})
++		if m.Name() == "postgres" {
++			// A uniqueness violation aborts the entire PostgreSQL transaction.
++			// Multiple mounts can discover a missing statistic concurrently.
++			table := m.db.Quote(m.db.TableName(record, true))
++			_, err = s.Exec("INSERT INTO "+table+" (inode, data_length, used_space, used_inodes) VALUES (?, ?, ?, ?) "+
++				"ON CONFLICT (inode) DO UPDATE SET data_length = EXCLUDED.data_length, "+
++				"used_space = EXCLUDED.used_space, used_inodes = EXCLUDED.used_inodes",
++				ino, stat.length, stat.space, stat.inodes)
++		} else {
++			_, err = s.Insert(record)
++			if err != nil && isDuplicateEntryErr(err) {
++				_, err = s.Cols("data_length", "used_space", "used_inodes").Update(record, &dirStats{Inode: ino})
++			}
+ 		}
+ 		if err == nil {
+ 			m.genLog(ctx, s, time.Now().UnixNano(), "DIRSTAT(%d,%d,%d,%d)", ino, stat.length, stat.space, stat.inodes)
+@@ -4290,6 +4410,13 @@
+ 	defer m.timeit("GetXattr", time.Now())
+ 	inode = m.checkRoot(inode)
+ 	return errno(m.simpleTxn(ctx, func(s *xorm.Session) error {
++		if inode != 0 && name != "" && m.poolLease != nil && m.poolLease.readXattr != nil && ctx.Value(mountTxnKey{m}) == nil {
++			value, err := m.poolLease.readXattr(ctx, inode, name)
++			if err == nil {
++				*vbuff = value
++			}
++			return err
++		}
+ 		var x = xattr{Inode: inode, Name: name}
+ 		ok, err := s.Get(&x)
+ 		if err != nil {
+@@ -4835,14 +4962,18 @@
+ 	}
+ 
+ 	for i, e := range entries {
+-		c := i % threads
+-		ms[c].Lock()
+-		for !ready[c] && err == nil {
+-			conds[c].Wait()
+-		}
+-		ready[c] = false
+-		conds[c].Signal()
+-		ms[c].Unlock()
++		if threads == 0 {
++			err = m.dumpEntry(s, e.Attr.Inode, 0, e, showProgress)
++		} else {
++			c := i % threads
++			ms[c].Lock()
++			for !ready[c] && err == nil {
++				conds[c].Wait()
++			}
++			ready[c] = false
++			conds[c].Signal()
++			ms[c].Unlock()
++		}
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -4990,6 +5121,16 @@
+ 	defer progress.Done()
+ 	var tree, trash *DumpedEntry
+ 	root = m.checkRoot(root)
++	if m.poolLease != nil && !(root == RootInode && fast) {
++		// A parallel dump holds an outer transaction while workers read.
++		// Keep a connection available for workers or use this transaction.
++		select {
++		case m.poolLease.parallelDumps <- struct{}{}:
++			defer func() { <-m.poolLease.parallelDumps }()
++		default:
++			threads = 0
++		}
++	}
+ 	return m.roTxn(Background(), func(s *xorm.Session) error {
+ 		var lastChangelog int64
+ 		if m.getFormat().ChangeLog {
+@@ -5137,6 +5278,7 @@
  			dm.UserQuotas = nil
  			dm.GroupQuotas = nil
  		}
@@ -580,6 +991,32 @@
  		if !keepSecret && dm.Setting.SecretKey != "" {
  			dm.Setting.SecretKey = "removed"
  			logger.Warnf("Secret key is removed for the sake of safety")
+@@ -5439,6 +5581,7 @@
+ 
+ func (m *dbMeta) doCloneEntry(ctx Context, srcIno Ino, parent Ino, name string, ino Ino, attr *Attr, cmode uint8, cumask uint16, top bool) syscall.Errno {
+ 	return errno(m.txn(func(s *xorm.Session) error {
++		ctx := m.withMountTxn(ctx, s)
+ 		n := node{Inode: srcIno}
+ 		ok, err := s.ForUpdate().Get(&n)
+ 		if err != nil {
+@@ -5596,6 +5739,7 @@
+ 	}
+ 
+ 	err := m.txn(func(s *xorm.Session) error {
++		ctx := m.withMountTxn(ctx, s)
+ 		nowNano := time.Now().UnixNano()
+ 		*result = batchCloneResult{deltas: make(ugQuotaDeltas)}
+ 
+@@ -6170,6 +6314,9 @@
+ }
+ 
+ func (m *dbMeta) getDirFetcher() dirFetcher {
++	if m.poolLease != nil && m.poolLease.dirFetcher != nil {
++		return m.poolLease.dirFetcher(m)
++	}
+ 	return func(ctx Context, inode Ino, cursor interface{}, offset, limit int, plus bool) (interface{}, []*Entry, error) {
+ 		entries := make([]*Entry, 0, limit)
+ 		err := m.roTxn(Background(), func(s *xorm.Session) error {
 --- a/pkg/meta/status.go
 +++ b/pkg/meta/status.go
 @@ -49,6 +49,9 @@

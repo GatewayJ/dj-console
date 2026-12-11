@@ -1,5 +1,6 @@
 """Linux integration test for the paired binaries. Requires PostgreSQL, MinIO and FUSE."""
 
+import argparse
 import contextlib
 import errno
 import fcntl
@@ -7,6 +8,7 @@ import http.cookiejar
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import secrets
 import socket
 import ssl
@@ -246,46 +248,49 @@ def verify_mounts(root, cleanup, cert, tokenfile, uri, reference):
     wait_for(lambda: b"live-change" in log.read_bytes(), watcher, log)
 
 
-def docker_client(image, binary, options, args, env=None, script="rpc_mount.py"):
-    subprocess.run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "--network",
-            "host",
-            "--device",
-            "/dev/fuse",
-            "--cap-add",
-            "SYS_ADMIN",
-            "--security-opt",
-            "apparmor=unconfined",
-            "-v",
-            str(binary) + ":/usr/local/bin/juicefs:ro",
-            "-v",
-            str(Path(__file__).resolve().parent) + ":/tests:ro",
-            "-e",
-            "JUICEFS_CLI=/usr/local/bin/juicefs",
-            *options,
-            "--user",
-            "0:0",
-            "--entrypoint",
-            "python3",
-            image,
-            "/tests/" + script,
-            *args,
-        ],
-        check=True,
-        env=env,
-        timeout=180,
-    )
+def docker_client(image, binary, options, args, env=None, script="rpc_mount.py", *,
+                  network="host", capture=False):
+    # docker run leaves its container running if the local command times out.
+    # Remove only the container whose ID Docker wrote for this invocation.
+    with tempfile.TemporaryDirectory() as tmp:
+        cid = Path(tmp) / "container"
+        command = [
+            "docker", "run", "--rm", "--cidfile", str(cid), "--network", network,
+            "--device", "/dev/fuse", "--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined",
+            "-v", str(binary) + ":/usr/local/bin/juicefs:ro",
+            "-v", str(Path(__file__).resolve().parent) + ":/tests:ro",
+            "-e", "JUICEFS_CLI=/usr/local/bin/juicefs",
+            *(["-e", "DJFS_LOCAL_READ=0"] if os.getenv("DJFS_LOCAL_READ") == "0" else []), *options,
+            "--user", "0:0", "--entrypoint", "python3", image, "/tests/" + script, *args,
+        ]
+        try:
+            return subprocess.run(command, check=True, env=env, timeout=600 if network != "host" else 180,
+                                  stdout=subprocess.PIPE if capture else None).stdout
+        except BaseException:
+            if cid.is_file() and cid.read_text().strip():
+                subprocess.run(["docker", "rm", "-f", cid.read_text().strip()],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            raise
 
 
-def run(storage, shards):
+@contextlib.contextmanager
+def mount_fixture(storage="s3", shards=0, *, postgres_options=(), network_args=None, extra_ports=()):
+    """Start a private PostgreSQL database, MinIO bucket, volume and HTTPS Console."""
     pg = Path(subprocess.check_output(["pg_config", "--bindir"], text=True).strip())
     with tempfile.TemporaryDirectory(prefix="djfs-test-") as temp, contextlib.ExitStack() as cleanup:
         root = Path(temp)
         pgport, s3port, cport = port(), port(), port()
+        read_port = port() if network_args and network_args.direct_read else None
+        network = None
+        if network_args and network_args.isolated_network:
+            from rpc_network import PrivateNetwork
+            ports = [cport, s3port, *extra_ports]
+            if extra_ports:  # Only the upstream comparison client mounts PostgreSQL.
+                ports.append(pgport)
+            if read_port:
+                ports.append(read_port)
+            network = PrivateNetwork(root, cleanup, os.environ["DJFS_TEST_CLIENT_IMAGE"],
+                                     network_args.one_way_delay_ms, ports, rate_mbit=network_args.rate_mbit)
         pw, sk, webpw = (secrets.token_urlsafe(24) for _ in range(3))
         ak = "djfs-test-owner"
         admin_env = dict(
@@ -296,6 +301,8 @@ def run(storage, shards):
             MINIO_ROOT_USER=ak,
             MINIO_ROOT_PASSWORD=sk,
         )
+        for key in ("DJFS_READ_LISTEN", "DJFS_READ_TLS_CERT", "DJFS_READ_TLS_KEY"):
+            admin_env.pop(key, None)
         (root / "pw").write_text(pw)
         subprocess.run(
             [
@@ -316,7 +323,7 @@ def run(storage, shards):
         p, log = launch(
             root,
             cleanup,
-            [pg / "postgres", "-D", root / "pg", "-k", root, "-p", str(pgport)],
+            [pg / "postgres", "-D", root / "pg", "-k", root, "-p", str(pgport), *postgres_options],
             admin_env,
             "postgres",
         )
@@ -363,6 +370,8 @@ def run(storage, shards):
         suffix = "-%02d" if shards > 1 else ""
         query = "?region=us-east-1" if storage == "minio" else ""
         client_endpoint = f"http://localhost:{s3port}" if storage == "minio" else ep
+        if network:
+            client_endpoint = f"http://{network.host}:{s3port}"
         address = client_endpoint + prefix + bucket + suffix + query
         formatter = os.getenv("JUICEFS_UPSTREAM_CLI", CLI)
         subprocess.run(
@@ -432,7 +441,7 @@ def run(storage, shards):
                 "-subj",
                 "/CN=localhost",
                 "-addext",
-                "subjectAltName=IP:127.0.0.1",
+                "subjectAltName=IP:127.0.0.1" + (f",IP:{network.host}" if network else ""),
                 "-out",
                 cert,
                 "-keyout",
@@ -460,15 +469,20 @@ def run(storage, shards):
             # deployment's storage issuer, even if the format uses the public alias.
             del cfg["postgres"]["metadata"]
             del cfg["volumes"]
+        if network or storage == "minio":
             cfg["object_storage"][0]["client_endpoint"] = client_endpoint
         config = root / "config.json"
         config.write_text(json.dumps(cfg))
-        from rpc_restart import ConsoleProcess, ContainerConsole, verify_restarts
+        from rpc_restart import ConsoleProcess, ContainerConsole
         server_image = os.getenv("DJFS_TEST_CONSOLE_IMAGE") if storage == "minio" else None
         if server_image:
-            console = ContainerConsole(root, cleanup, cport, admin_env, server_image)
+            console = ContainerConsole(root, cleanup, cport, admin_env, server_image, read_port=read_port)
         else:
-            console = ConsoleProcess(root, cleanup, cport, admin_env)
+            server_env = admin_env.copy()
+            if read_port:
+                server_env.update(DJFS_READ_LISTEN=f"127.0.0.1:{read_port}",
+                                  DJFS_READ_TLS_CERT=str(cert), DJFS_READ_TLS_KEY=str(key))
+            console = ConsoleProcess(root, cleanup, cport, server_env)
         console_pid = console.start()
         origin = f"https://127.0.0.1:{cport}"
         opener = urllib.request.build_opener(
@@ -493,25 +507,52 @@ def run(storage, shards):
 
         token_path = f"/api/volumes/{volume}/mount-token"
         issued = post(token_path, {})
-        assert post(token_path, {}) == issued
+        tokenfile = root / "volume.token"
+        tokenfile.write_text(issued["Token"])
+        tokenfile.chmod(0o600)
+        pg_command = [pg / "psql", "-XAtq", "-h", root, "-p", str(pgport), "-U", "tester", "-d", "postgres"]
+        uri = issued["URL"]
+        if network:
+            uri = uri.replace("127.0.0.1", network.host, 1)
+            db = db.replace("127.0.0.1", network.host, 1)
+        yield SimpleNamespace(
+            network=network, read_port=read_port, docker_network=network.docker_network if network else "host",
+            root=root, cleanup=cleanup, console=console, console_pid=console_pid,
+            db=db, pg_command=pg_command, admin_env=admin_env, formatter=formatter,
+            cert=cert, tokenfile=tokenfile, token=issued["Token"], uri=uri, issued=issued,
+            volume=volume, mount_path=f"/mount/v1/{volume}/", origin=origin, opener=opener, post=post,
+        )
+        assert before == schema(), "JuiceFS schema changed during RPC mounts"
+
+
+def run(storage, shards, args):
+    from rpc_network import ReadTraffic
+    from rpc_restart import verify_restarts
+
+    with mount_fixture(storage, shards, network_args=args) as f, ReadTraffic(f.read_port).watch():
+        root, cert, tokenfile = f.root, f.cert, f.tokenfile
+        volume, origin, mount_path = f.volume, f.origin, f.mount_path
+        opener, post, pg_command = f.opener, f.post, f.pg_command
+        formatter, db, admin_env = f.formatter, f.db, f.admin_env
+        pw, sk = admin_env["META_PASSWORD"], admin_env["AWS_SECRET_ACCESS_KEY"]
+        assert post(f"/api/volumes/{volume}/mount-token", {}) == f.issued
         with opener.open(origin + f"/api/volumes/{volume}/mount-guide") as response:
             guide = json.load(response)
-        assert guide["Token"] == issued["Token"] and not any(
+        assert guide["Token"] == f.token and not any(
             key in guide for key in ("Password", "Account", "MetaURL")
         )
         assert all(value not in json.dumps(guide) for value in (pw, sk, db))
         try:
-            post("/mount/v1/another-volume/open", {"Config": {}}, issued["Token"])
+            post("/mount/v1/another-volume/open", {"Config": {}}, f.token)
             raise AssertionError("token accepted on another volume")
         except urllib.error.HTTPError as error:
             assert error.code == 401
-        mount_path = f"/mount/v1/{volume}/"
         try:
             post(mount_path + "open", {}, "incorrect")
             raise AssertionError("unexpected token accepted")
         except urllib.error.HTTPError as error:
             assert error.code == 401
-        handshake = post(mount_path + "open", {"Config": {}}, issued["Token"])
+        handshake = post(mount_path + "open", {"Config": {}}, f.token)
         assert handshake["Format"]["UUID"] and all(
             value not in json.dumps(handshake) for value in (pw, sk, db)
         )
@@ -521,12 +562,12 @@ def run(storage, shards):
         sts_path = mount_path + handshake["ID"] + "/sts"
         for path in [sts_path, sts_path + "?shard=2"] if shards > 1 else [sts_path + "?shard=1"]:
             try:
-                post(path, {}, issued["Token"])
+                post(path, {}, f.token)
                 raise AssertionError("invalid shard accepted")
             except urllib.error.HTTPError as error:
                 assert error.code == 400
         a, b = (
-            post(sts_path + suffix, {}, issued["Token"])
+            post(sts_path + suffix, {}, f.token)
             for suffix in (("?shard=0", "?shard=1") if shards > 1 else ("", ""))
         )
         assert a["AccessKeyID"] != b["AccessKeyID"] and a["SessionToken"] and b["Expires"]
@@ -537,14 +578,14 @@ def run(storage, shards):
             "Retries": 10,
             "AtimeMode": "noatime",
         }
-        previous = post(mount_path + "open", {"Config": config}, issued["Token"])
+        previous = post(mount_path + "open", {"Config": config}, f.token)
 
         def control(operation, session_id=previous["ID"]):
             # A MessagePack empty caller map followed by the boolean true.
             req = urllib.request.Request(
                 origin + mount_path + session_id + "/" + operation,
                 data=bytes([128, 195]),
-                headers={"Authorization": "Bearer " + issued["Token"]},
+                headers={"Authorization": "Bearer " + f.token},
             )
             with opener.open(req, timeout=10) as response:
                 return response.read()
@@ -559,9 +600,9 @@ def run(storage, shards):
             "Info": {"ProcessID": 3456, "HostName": "replacement"},
             "ResumeKey": "replacement-process",
         }
-        resumed = post(mount_path + "open", replacement, issued["Token"])
+        resumed = post(mount_path + "open", replacement, f.token)
         assert resumed["Resumed"] and resumed["ID"] == previous["ID"]
-        assert post(mount_path + "open", replacement, issued["Token"]) == resumed
+        assert post(mount_path + "open", replacement, f.token) == resumed
         session = json.loads(
             subprocess.check_output([formatter, "status", "--session", str(sid), db], env=admin_env)
         )
@@ -571,9 +612,6 @@ def run(storage, shards):
             and session["HostName"] == "replacement"
         )
         control("Shutdown")
-        tokenfile = root / "volume.token"
-        tokenfile.write_text(issued["Token"])
-        tokenfile.chmod(0o600)
         image = os.environ.get("DJFS_TEST_CLIENT_IMAGE")
         reference = os.getenv("JUICEFS_UPSTREAM_CLI")
 
@@ -596,7 +634,7 @@ def run(storage, shards):
             client.mkdir()
             shutil.copy2(tokenfile, client / "volume.token")
             shutil.copy2(cert, client / "ca.pem")
-            args = ["--client", issued["URL"]]
+            args = ["--client", f.uri]
             if reference:
                 args.append("--check-reference")
             options = ["-v", str(client) + ":/client:ro"]
@@ -612,27 +650,26 @@ def run(storage, shards):
             docker_client(image, CLI, options, args)
         else:
             with contextlib.ExitStack() as mounted:
-                verify_mounts(root, mounted, cert, tokenfile, issued["URL"], reference)
+                verify_mounts(root, mounted, cert, tokenfile, f.uri, reference)
         if reference:
             native("read")
             print(
                 f"Upstream and RPC mounts exchanged {len(reference_file())} bytes in both directions ({storage})",
                 flush=True,
             )
-        pg_command = [pg / "psql", "-XAtq", "-h", root, "-p", str(pgport), "-U", "tester", "-d", "postgres"]
         # Exercise the final unlink of an open inode, including jfs_sustained.
         subprocess.run([formatter, "config", "--yes", "--trash-days", "0", db], env=admin_env, check=True)
-        probe_id = post(mount_path + "open", {"Config": {}}, issued["Token"])["ID"]
+        probe_id = post(mount_path + "open", {"Config": {}}, f.token)["ID"]
         refresh_path = mount_path + probe_id + "/sts" + ("?shard=1" if shards > 1 else "")
-        last_credential = post(refresh_path, {}, issued["Token"])["AccessKeyID"]
+        last_credential = post(refresh_path, {}, f.token)["AccessKeyID"]
 
         def refresh_sts():
             nonlocal last_credential
-            cred = post(refresh_path, {}, issued["Token"])
+            cred = post(refresh_path, {}, f.token)
             assert cred["SessionToken"] and cred["AccessKeyID"] != last_credential
             last_credential = cred["AccessKeyID"]
 
-        verify_restarts(console, console_pid, root, cert, tokenfile, issued["URL"], pg_command, image, refresh_sts)
+        verify_restarts(f.console, f.console_pid, root, cert, tokenfile, f.uri, pg_command, image, refresh_sts)
         control("Shutdown", probe_id)
         count_sessions = [*pg_command, "-c",
                           "SELECT (SELECT count(*) FROM jfs_session2) + (SELECT count(*) FROM jfs_sustained)"
@@ -643,7 +680,6 @@ def run(storage, shards):
             time.sleep(0.1)
         else:
             raise AssertionError("database sessions still active after unmount")
-        assert before == schema(), "JuiceFS schema changed during RPC mounts"
         print(
             f"Verified {storage} ({max(1, shards)} buckets), Token, STS, two FUSE mounts, native ownership, ACL, links, locks, metrics, status, changelog, JSON and binary backups, and schema",
             flush=True,
@@ -674,5 +710,11 @@ if __name__ == "__main__":
             assert check.returncode and b"requires a native metadata connection" in (
                 check.stdout + check.stderr
             )
-        run("s3", 0)
-        run("minio", 2)
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--direct-read", action="store_true", help="use and verify the separate HTTPS read port")
+        args = parser.parse_args()
+        args.isolated_network = False
+        if args.direct_read:
+            os.environ["DJFS_LOCAL_READ"] = "0"
+        run("s3", 0, args)
+        run("minio", 2, args)

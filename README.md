@@ -21,9 +21,19 @@ chmod 600 ./demo-volume.token
 ./juicefs mount --token-file ./demo-volume.token djfs://console.example.com/demo-volume /mnt/demo
 ```
 
-管理员也可以通过 `POST /api/volumes/{name}/mount-token` 获取 `Token` 和 `URL`，请求使用管理员会话 Cookie。相同卷重复获取的 Token 相同。签发使用 Console 的 32 字节密钥、卷名、元数据库地址和卷 UUID。重新格式化产生新的 UUID 后，需要重新获取 Token。`DJFS_TOKEN_FILE` 可以指定 Token 文件路径。
+管理员也可以通过 `POST /api/volumes/{name}/mount-token` 获取 `Token` 和 `URL`，请求使用管理员会话 Cookie。同一卷在重新签发前重复下载的 Token 相同。签发使用 Console 的 32 字节密钥、卷名、元数据库地址和卷 UUID。重新格式化产生新的 UUID 后，需要重新获取 Token。`DJFS_TOKEN_FILE` 可以指定 Token 文件路径。
 
-挂载主机通过 HTTPS 向 Console 发送带有 Bearer Token 的元数据操作。每次挂载使用独立会话。Console 使用配套 CLI 的私有子进程，通过 JuiceFS v1.4.2 的 PostgreSQL 驱动执行原生事务。数据库账号留在服务端。挂载要求现有卷具备 v1.4.2 所需的表，挂载时只检查表是否存在。当前 RPC 地址需要 Console 的 TLS 监听端口。
+挂载主机通过 HTTPS 向 Console 提交卷 Token 并建立会话。Console 验证 Token，通过私有 Unix socket 将常规 RPC 交给独立的 Metadata Server。Metadata Server 使用配套 CLI 中 JuiceFS v1.4.2 的 PostgreSQL 驱动执行原生事务。数据库账号留在服务端。挂载要求现有卷具备 v1.4.2 所需的表，挂载时只检查表是否存在。当前 RPC 地址需要 Console 的 TLS 监听端口。
+
+客户端和 Console 在挂载时协商只读长连接。串行读取使用一条 TLS 连接。多个查询同时到达时，客户端按需建立连接，每个挂载最多使用 16 条只读连接。每个 Console 进程最多允许 256 条额外只读连接，空闲 45 秒后关闭。每条连接都需要验证卷 Token 和会话 ID。每次请求传递调用者身份和参数，保留 JuiceFS 原来的权限检查和事务。新版客户端和 Metadata Server 通过 `X-Djfs-Read-Format: 2` 协商紧凑编码，支持 `GetAttr`、`Lookup`、`GetXattr`、`Access`、`GetFacl` 和 `StatFS`。旧版本可继续通过长连接执行 `GetAttr` 和 `Lookup`。代理需要支持 HTTP/1.1 的 `Upgrade: djfs-read-v1`。代理不支持升级、连接全部繁忙、请求超过 64 KiB 或连接中断时，客户端自动使用普通 HTTPS RPC。写入、加锁和 STS 刷新继续使用普通 RPC。
+
+Linux 客户端访问 `localhost` 或回环 IP 时，会尝试使用同机只读通道。Console 通过 HTTPS 验证卷 Token 和会话后，客户端与 Metadata Server 使用该连接内的一次性随机密钥相互验证。双方处于同一个 Linux 网络命名空间时，可以通过独立的 Unix socket 传输只读请求。这个 socket 使用 Linux 抽象地址，连接建立后立即停止监听。原 HTTPS 连接保持打开，断开时同机通道随之关闭。跨主机访问继续使用 HTTPS。可在客户端设置 `DJFS_LOCAL_READ=0` 关闭同机通道。
+
+Metadata Server 使用带参数的固定 SQL 读取单个 inode、目录项和扩展属性。`GetAttr` 和 `Lookup` 在已有连接池上使用 pgx 直接解码单行结果。查询结果沿用 JuiceFS 的属性转换和错误处理。事务内部的读取继续使用当前事务，确保能够看到该事务中尚未提交的修改。
+
+读取目录时，Metadata Server 使用一条 PostgreSQL 查询取得一页按名称排序的目录项和所需属性。客户端打开目录句柄时可接收 JuiceFS 已取得的首批结果，并在读取到最后一页时识别目录结尾。每个句柄独立记录读取位置，目录项新增或删除时更新句柄。客户端和服务端任意一方使用旧版本时，继续使用原有分页接口。
+
+同一 Metadata Server 中，使用相同 PostgreSQL 连接配置的挂载共享一个 `database/sql` 连接池。数据库、账号、密码、连接参数、`search_path` 或表名前缀不同的配置分别使用独立的连接池。每个挂载保留独立的 JuiceFS 会话、事务、文件句柄、文件锁和回调。最后一个使用者退出后，对应连接池关闭。每个连接池默认最多使用 32 条连接，卷连接地址中较小的正数 `max_open_conns` 仍然生效。为 PostgreSQL 设置连接总数时，需要为其他连接池、Console 管理操作以及其他程序预留连接。
 
 文件数据由客户端使用卷原有的 `s3` 或 `minio` 驱动直接读写。单个存储桶和使用 `--shards` 创建的卷都支持 Token 挂载。对于分片卷，客户端按 JuiceFS 的规则选择存储桶。每个存储桶单独缓存 STS 凭证，并发请求共享该缓存。客户端签名时检查有效期，在到期前约一分钟使用同一个卷 Token 向 Console 申请新凭证。
 
@@ -35,15 +45,79 @@ Console 使用 `object_storage` 中对应服务的账号调用 STS AssumeRole，
 {"endpoint":"https://sts.eu-west-1.amazonaws.com","region":"eu-west-1","role_arn":"arn:aws:iam::123456789012:role/juicefs-mount"}
 ```
 
-Console 重启后，挂载客户端使用原卷 Token 和会话 ID 自动连接原 JuiceFS 工作进程。该进程持有 PostgreSQL 会话、打开的文件和文件锁。重启期间尚未发出的请求会等待连接恢复。已经发出、执行结果未知的修改会向调用方返回 `EIO`。单个元数据 RPC 的请求体上限为 64 MiB，超过上限会返回 `E2BIG`。文件内容直接通过 S3 传输。
+Console 重启后，挂载客户端使用原卷 Token 和会话 ID 自动恢复连接。Metadata Server 保留原 JuiceFS 会话、打开的文件和文件锁。重启期间尚未发出的请求会等待连接恢复。已经发出、执行结果未知的修改会向调用方返回 `EIO`。单个元数据 RPC 的请求体上限为 64 MiB，超过上限会返回 `E2BIG`。文件内容直接通过 S3 传输。
 
-恢复需要原工作进程仍在运行、卷连接和签发密钥有效，并且新 Console 可以读取同一个私有目录。目录由 `-mount-state-dir` 指定，要求服务账号拥有该目录且权限为 `0700`。默认目录位于系统临时目录，名称由服务账号和配置文件路径确定。工作进程在最后一个客户端请求结束后保留会话 90 秒。会话到期或工作进程退出时，原挂载的后续元数据请求会返回 `ESTALE`，此时需要重新挂载。更新前已由旧版本创建的挂载需要重新挂载一次。
+恢复需要原 Metadata Server 仍在运行、卷连接和签发密钥有效，并且新 Console 可以读取同一个私有目录。目录由 `-mount-state-dir` 指定，要求服务账号拥有该目录且权限为 `0700`。默认目录位于系统临时目录，名称由服务账号和配置文件路径确定。Metadata Server 在最后一个客户端请求结束后保留会话 90 秒。会话到期或 Metadata Server 退出时，原挂载的后续元数据请求会返回 `ESTALE`，此时需要重新挂载。
 
-直接重启 Console 进程时，配套工作进程可以独立运行。对于 Docker 或停止服务时会终止整组进程的 systemd 部署，将 `juicefs-console mount-worker-launcher -mount-state-dir <目录>` 作为独立服务运行。Console 使用相同目录并指定 `-external-mount-workers`。两个服务使用同一 Unix 用户，并能通过同一路径访问该目录。
+### 管理挂载凭证
+
+「文件系统 → 连接指南」默认读取不含密码和 Token 的指南。管理员点击「下载 Token 文件」或「复制 Token」时才获取卷 Token。复制后请注意系统剪贴板和历史记录。页面显示只读或读写权限、活跃 RPC 挂载数、对象存储和 STS 配置。使用「查看配套 CLI」核对服务器提供的系统、架构、版本及 SHA-256，其他平台请从相同源码构建。数据库直连指南保留在单独的入口。
+
+重新签发或撤销 Token 会断开使用旧 Token 的所有 RPC 挂载。页面显示有活跃挂载时，管理员需要输入卷名确认。请先通知使用者保存文件并卸载。已经签发的 S3 临时凭证在到期前仍可能有效。撤销后可重新签发，原 Token 继续失效。Console 在专用 schema 的 `mount_tokens_*` 表保存卷身份摘要、随机版本和撤销状态。请随卷登记一起备份并恢复该表。旧版 Console 无法识别新版本和撤销记录，回退或恢复旧备份前应核查凭证有效性。JuiceFS 的表和对象格式保持原样。
+
+### 运行监控
+
+登录后选择「系统概览」「元数据服务」或「对象存储」。页面每 10 秒采样，切换到后台标签页会暂停请求。监控通过本机 Unix socket 读取服务数据，查询不会启动空闲的元数据服务、延长挂载租约或主动调用 STS。
+
+| 页面 | 数据说明 |
+| --- | --- |
+| 元数据服务 → 连接池 | 当前连接数、使用中、空闲、上限、累计等待次数和平均等待时间。事务重试合计来自当前活跃会话。 |
+| 元数据服务 → RPC 性能 | 最近 60 秒的每秒请求数、启动以来的累计请求数、错误数和服务端处理时间 P50、P95、P99。延迟取直方图分组上限，错误包括 ENOENT 等文件系统返回值。 |
+| 元数据服务 → 会话恢复 | 本次 Console 启动后恢复成功、等待恢复、重试和失败的会话记录。 |
+| 对象存储 | 按服务查看卷和存储桶绑定、STS 配置、签发结果和活跃会话中的最早到期时间。重启后需要等到下次签发才有新记录。 |
+| 文件系统 → 挂载客户端 | 通过卷名和 SID 关联挂载方式、当前读取连接、打开的 inode 数、锁和挂载参数。RPC 重试数由客户端在已有的会话轮询中上报，最近活动可能包含其他 RPC。 |
+| 文件系统 → 监控记录 | 保留 Prometheus 客户端指标和容量历史。卷内 RPC 统计在最后一个会话关闭后清除。 |
+
+管理 API 需要管理员登录。通过 `GET /api/monitoring` 读取服务快照，增加 `?volume=卷名` 只读取单卷会话和操作统计。查看 `/swagger/` 可获得请求参数、返回字段和 Token 管理接口说明。
+
+在具备 PostgreSQL、MinIO、FUSE 和 Chromium 的测试环境中，执行 `make smoke-monitor` 会创建临时卷，验证双挂载、会话恢复、CLI 下载、Token 管理和界面展示。可用 `MINIO_BIN` 指定服务程序，用 `DJFS_TEST_CLIENT_IMAGE` 指定带 Python 和 FUSE 的本地 Docker 镜像。设置 `DJFS_TEST_POOL_LIMIT=16` 可验证独立管理的元数据服务。
+
+### 独立运行 Metadata Server
+
+使用同一 Unix 用户在两个终端启动以下服务，保证两者可以访问同一个私有目录。Docker 和 systemd 部署可以分别管理这两个服务。独立部署时，连接数上限由 Metadata Server 的 `-max-open-conns` 指定。
+
+```sh
+./bin/juicefs-console meta-server -mount-state-dir /run/djfs/mounts -max-open-conns 16
+```
+
+```sh
+./bin/juicefs-console -config ./console.json -listen :19120 \
+  -tls-cert ./tls.crt -tls-key ./tls.key \
+  -mount-state-dir /run/djfs/mounts -external-meta-server
+```
+
+使用 `-external-meta-server` 时，Console 只连接指定目录中的 `metadata.sock`。省略该参数时，Console 在首次挂载时自动启动独立进程，使用 Console 的 `-max-open-conns` 参数。自动启动的进程连续两分钟没有挂载会话和新请求时退出。保留旧命令 `mount-worker-launcher` 和参数 `-external-mount-workers` 作为别名。
+
+### 跨主机 HTTPS 读取
+
+默认通过 Console 端口传输 RPC。需要减少跨进程转发时，可以在启动 Metadata Server 时配置独立的 HTTPS 端口。下面的命令适用于 Console 和 Metadata Server 共用同一主机名、客户端可以访问该主机的 19121 端口的部署。将示例地址替换为服务端的实际监听地址。
+
+```sh
+DJFS_READ_LISTEN=192.0.2.10:19121 \
+DJFS_READ_TLS_CERT=/etc/djfs/tls.crt \
+DJFS_READ_TLS_KEY=/etc/djfs/tls.key \
+./bin/juicefs-console meta-server -mount-state-dir /run/djfs/mounts -max-open-conns 16
+```
+
+使用自动启动方式时，在 Console 进程设置同样的三个环境变量。已有 Metadata Server 会继续使用启动时的配置。请在没有活跃挂载的维护时段变更配置。证书必须对挂载地址中的主机名有效，客户端需要信任签发机构。防火墙仅允许挂载客户端访问此端口。负载均衡器需要使用 TCP 透传，将连接交给持有该会话的 Metadata Server，并保留端口号。
+
+客户端仍使用原来的 `djfs://` 地址和卷 Token。Console 验证会话后，Metadata Server 在受保护的连接内发送一次性随机值。新连接只发送该值的 SHA-256 摘要。客户端校验证书，并用随机值验证服务端针对本次 TLS 连接生成的 HMAC。独立端口只接收上文列出的六种只读操作，控制连接关闭时读取连接也会关闭。写入、锁、STS 和会话管理继续经过 Console。
+
+旧客户端和未启用独立端口的服务端继续使用原协议。独立端口无法连接、证书校验失败或代理终止了第二条 TLS 连接时，客户端可以通过 Console 继续读取。在客户端设置 `DJFS_DIRECT_READ=0` 可以关闭独立 HTTPS 连接。Linux 回环地址默认优先使用同机通道，测试回环 HTTPS 时需同时设置 `DJFS_LOCAL_READ=0`。
 
 通过 `djfs://` 可以挂载文件系统、读取指标、查询会话和配额、读取已启用的卷变更日志，以及导出已移除密钥的 JSON 或原生二进制元数据备份。二进制备份可使用原版 JuiceFS 的 `load --binary` 恢复。格式化、销毁、恢复、修改卷配置和保留原始密钥的备份使用 Console 管理功能或原生元数据连接。
 
-`make test` 包含 STS 刷新测试。`make smoke-rpc` 使用临时 PostgreSQL、MinIO 和两个 Linux FUSE 挂载点验证单桶 S3 卷和分片 MinIO 卷的文件操作、会话、指标、备份及数据库表结构。重启测试在同一文件描述符上检查读写、已删除文件和两种文件锁。运行测试需要 `pg_config`、`minio`、`openssl` 和 FUSE 挂载权限。可以使用 `MINIO_BIN` 指定支持 S3 和 STS 的 MinIO 服务端。将 `JUICEFS_UPSTREAM_CLI` 设为原版 v1.4.2 程序的绝对路径，可附加验证原版与 RPC 挂载之间的双向读写。设置 `DJFS_TEST_CLIENT_IMAGE` 可以在具备 Python 和 FUSE 的容器中运行客户端。设置 `DJFS_TEST_CONSOLE_IMAGE` 时，分片卷测试会启动两个独立容器，分别运行 Console 和工作进程。
+`make test` 包含 STS 刷新测试。`make smoke-rpc` 使用临时 PostgreSQL、MinIO 和两个 Linux FUSE 挂载点验证单桶 S3 卷和分片 MinIO 卷的文件操作、会话、指标、备份及数据库表结构。重启测试在同一文件描述符上检查读写、已删除文件和两种文件锁。运行测试需要 `pg_config`、`minio`、`openssl` 和 FUSE 挂载权限。可以使用 `MINIO_BIN` 指定支持 S3 和 STS 的 MinIO 服务端。将 `JUICEFS_UPSTREAM_CLI` 设为原版 v1.4.2 程序的绝对路径，可附加验证原版与 RPC 挂载之间的双向读写。设置 `DJFS_TEST_CLIENT_IMAGE` 可以在具备 Python 和 FUSE 的容器中运行客户端。设置 `DJFS_TEST_CONSOLE_IMAGE` 时，分片卷测试会启动两个独立容器，分别运行 Console 和 Metadata Server。
+
+`make smoke-scale` 在 Linux 上使用一个测试进程创建 1,000 个独立的内核 FUSE 挂载，每个挂载都使用自己的 RPC 客户端、VFS 和原生 SID。测试对照 `/proc/self/mountinfo` 和 `jfs_session2`，在强制重启 Console 后检查所有 SID 的心跳、跨挂载查询和重命名，并在卸载后检查连接释放和表结构。默认使用 16 条元数据连接，临时 PostgreSQL 的 `max_connections` 为 24。可执行 `python3 -B tests/rpc_scale.py --count 1000 --pool-limit 16` 调整测试规模。测试需要足够的文件描述符和线程配额，建议使用 `DJFS_TEST_CLIENT_IMAGE` 将挂载限制在独立容器中。
+
+`JUICEFS_UPSTREAM_CLI=/path/to/juicefs-1.4.2 DJFS_TEST_POOL_LIMIT=16 make benchmark-rpc` 使用原版直连挂载和 RPC 挂载访问同一临时卷，交替执行四轮测试，报告每项操作的吞吐量、P50、P95 和 P99。每次只执行一项操作，文件写入包含 `fsync`，首次读取使用另一挂载点并校验内容。使用 `python3 -B tests/rpc_benchmark.py --json` 可导出原始样本。
+
+如需量化版本变化，保留优化前的 `juicefs` 和 `juicefs-console` 两个程序。设置相同的 `JUICEFS_UPSTREAM_CLI` 后执行 `python3 -B tests/rpc_stat.py --previous /path/to/previous/bin > stat-comparison.json`。测试会启动两套独立的 Console 和 Metadata Server，轮换三种挂载的执行顺序，在同一个文件上比较原版直连、优化前 RPC、当前 RPC 的 `stat`。使用 `--workers 16` 可以测试 16 路并发，每个线程访问各自的文件。三组挂载访问相同的一组文件，吞吐量按每轮经过的时间计算。使用 `--operation getxattr` 比较扩展属性读取，使用 `--operation listdir --entries 1000` 比较列出 1,000 个文件的耗时。
+
+使用 `--tls-only` 单独测量经 Console 转发的 HTTPS 只读请求。`--direct-read` 启用独立 HTTPS 端口并检查该端口是否有双向流量。`--isolated-network` 创建内部 Docker 网桥和两个独立的网络命名空间，`--one-way-delay-ms 0.5` 在两个方向各增加 0.5 毫秒延迟。`--rate-mbit 10` 将两个方向的带宽分别限制为 10 Mbit/s。这些参数也适用于 `tests/rpc_scale.py`。使用 `--check-visibility` 在测速前检查原版直连修改文件后 RPC 挂载能否立即看到变化，运行该检查的客户端需具有 Linux root 权限，以便测试不同用户访问同一路径。
+
+[查看跨网络 HTTPS 性能及 1,000 个并发挂载测试](docs/https-rpc.md) · [查看上一轮同机和 HTTPS 对照](docs/stat-rpc.md) · [查看目录和扩展属性性能](docs/read-performance.md) · [查看多连接版本的测试和耗时分析](docs/metadata-server-validation.md)
 
 ## 使用 Docker 部署
 
@@ -74,20 +148,20 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
   -keyout config/tls.key -out config/tls.crt
 ```
 
-**启动容器。** 工作进程容器与 Console 共享会话目录。挂载整个配置目录并保留写权限，管理员可以从页面保存并重新加载配置。
+**启动容器。** Metadata Server 容器与 Console 共享会话目录。挂载整个配置目录并保留写权限，管理员可以从页面保存并重新加载配置。
 
 ```sh
 docker volume create djfs-sessions
-docker run -d --name djfs-workers \
+docker run -d --name djfs-metadata \
   --mount type=volume,src=djfs-sessions,dst=/run/djfs \
-  dj-console:local mount-worker-launcher -mount-state-dir /run/djfs/mounts
+  dj-console:local meta-server -mount-state-dir /run/djfs/mounts -max-open-conns 16
 docker run -d --name dj-console \
   --mount type=volume,src=djfs-sessions,dst=/run/djfs \
   -p 127.0.0.1:19120:19120 \
   --mount "type=bind,src=$(pwd)/config,dst=/etc/juicefs-console" \
   dj-console:local -config /etc/juicefs-console/console.json -listen :19120 \
   -tls-cert /etc/juicefs-console/tls.crt -tls-key /etc/juicefs-console/tls.key \
-  -mount-state-dir /run/djfs/mounts -external-mount-workers
+  -mount-state-dir /run/djfs/mounts -external-meta-server
 curl --cacert config/tls.crt https://localhost:19120/
 ```
 
@@ -144,6 +218,14 @@ bin/juicefs-console -config /etc/juicefs-console/console.json -juicefs /usr/loca
 
 ## 控制台导航
 
+| 操作 | 使用方法 |
+| --- | --- |
+| 快速导航 | 使用 `Ctrl K` 或 `⌘ K` 搜索页面、卷名和租户。选定卷后还可搜索卷功能。方向键选择，回车打开，`Esc` 关闭。 |
+| 搜索与排序 | 在输入框外按 `/` 聚焦当前页面搜索框。RPC 性能支持点击表头排序。目录和操作状态筛选仅针对当前页。 |
+| 复制和查看 | 在挂载客户端或操作记录中选择当前页的多条记录，批量复制 SID 或任务 ID。筛选和翻页会移除隐藏的选择。使用「详情与诊断」查看客户端和文件锁。 |
+| 配置 | JSON 编辑器提供行号、语法检查和格式化。在编辑器内按 `Ctrl S` 或 `⌘ S` 保存并重新加载。环境变量表提供启动参数示例。 |
+| 外观 | 顶栏外观按钮循环切换跟随系统、浅色和深色。浏览器只保存主题选择。 |
+
 - **配置文件**。查看部署 JSON，编辑后选择「保存并重新加载」。Console 校验配置和已有卷登记，通过后替换磁盘文件并应用。主机上的修改可以使用「从磁盘重新加载」。账号或密码变更后重新登录。已登录的管理员可以直接查看、修改部署文件中的密码和 AK/SK。
 - **元数据 ER 图**。查看 JuiceFS 1.4.2 的 PostgreSQL 元数据模型。选择表可查看每个字段的类型、主键、用途和关联，支持按字段搜索并展开全图。图中同时展示当前配置的 Console 数据库、状态表及其指向卷 schema 的逻辑关联。点击状态表可查看卷名、连接和已销毁静态卷的地址标记。
 
@@ -171,7 +253,7 @@ Console 的管理任务使用项目原有的 Go SDK 和配套 CLI。在 PostgreS
 | `internal/jfsclient` | 调用官方 Go SDK 与 CLI。SDK 子进程按卷建立会话，处理目录、文件、权限、配额和会话查询。CLI 执行初始化、备份、恢复和维护。 |
 | `internal/postgres` | PostgreSQL 连接和凭证校验。`statestore` 保存 Console 自身的数据，`pgschema` 分配卷 schema、创建挂载账号并检查权限。 |
 | `internal/storageiam`、`internal/metrics` | 分别负责卷的对象存储凭据与权限，以及 Prometheus 查询。 |
-| `juicefs/` | 固定 v1.4.2 源码与校验和的构建脚本、上游补丁、挂载 RPC 客户端、原生 PostgreSQL 工作进程和协议测试。 |
+| `juicefs/` | 固定 v1.4.2 源码与校验和的构建脚本、上游补丁、挂载 RPC 客户端、Metadata Server、PostgreSQL 连接池和协议测试。 |
 | `web/dist` | Vite 构建的静态资源，随 Go 程序一起分发。 |
 
 增加卷操作时，在对应 Vue 页面定义表单，在 Go 业务层校验请求并登记任务。目录、权限、文件内容和 JuiceFS 元数据的操作通过 `internal/jfsclient` 调用。直接使用 PostgreSQL 驱动的代码集中在 `internal/postgres`。前端由 Vue 模板渲染接口数据，页面切换时取消先前的读取请求。

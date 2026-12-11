@@ -14,6 +14,7 @@ import (
 	"juicefs-console/internal/deployment"
 	"juicefs-console/internal/filesystem"
 	"juicefs-console/internal/jfsclient"
+	"juicefs-console/internal/postgres/statestore"
 )
 
 func guideCommands(t *testing.T, g connectionGuide, label string) []guideCommand {
@@ -186,4 +187,108 @@ func TestDirectMinioGuideUsesNativeShardRegion(t *testing.T) {
 			t.Errorf("%s direct mount lost the public shard address or region", label)
 		}
 	}
+}
+
+func TestTokenGuideWithoutCredentials(t *testing.T) {
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "juicefs")
+	p := filesystem.Profile{
+		Name: "shared", MetaURL: "postgres://manager@private.test/files", MountAccess: filesystem.MountReadOnly,
+		Auth: filesystem.Credentials{Password: "db-password"},
+	}
+	s := server{
+		runtime:  &jfsclient.Runner{CLI: cli},
+		profiles: map[string]filesystem.Profile{p.Name: p},
+		createDefaults: deployment.Defaults{Endpoints: []deployment.StorageEndpoint{{
+			Endpoint: "https://issuer.example", ClientEndpoint: "https://public.example",
+			AccessKey: "issuer-access", SecretKey: "issuer-secret",
+		}}},
+	}
+	s.stateConfig.KeyFile = filepath.Join(dir, "key")
+	// Leave the signing key absent until an explicit download is requested.
+	writeSetting := func(storage string) {
+		t.Helper()
+		command := `#!/bin/sh
+printf '%s' '{"Name":"shared","UUID":"uuid","Storage":"` + storage + `","Bucket":"https://issuer.example/mybucket"}'
+`
+		if err := os.WriteFile(cli, []byte(command), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(path string, status int) []byte {
+		t.Helper()
+		method := "GET"
+		if path == "mount-token" {
+			method = "POST"
+		}
+		r := httptest.NewRequest(method, "https://console.example/api/volumes/shared/"+path, nil)
+		r.SetPathValue("name", p.Name)
+		w := httptest.NewRecorder()
+		if method == "POST" {
+			s.issueMountToken(w, r)
+		} else {
+			s.mountGuide(w, r)
+		}
+		if w.Code != status {
+			t.Fatalf("%s status %d, expected %d", path, w.Code, status)
+		}
+		return w.Body.Bytes()
+	}
+	checkSafe := func() rpcGuide {
+		t.Helper()
+		raw := run("mount-guide?mode=token", 200)
+		for _, secret := range []string{`"Token":`, p.Auth.Password, "private.test", "issuer.example", "issuer-access", "issuer-secret", "META_PASSWORD"} {
+			if strings.Contains(string(raw), secret) {
+				t.Fatalf("unexpected credential or private address in guide: %s", secret)
+			}
+		}
+		var g rpcGuide
+		if err := json.Unmarshal(raw, &g); err != nil {
+			t.Fatal(err)
+		}
+		if !g.CanSelectDirect || g.UUID != "uuid" || !g.TLS {
+			t.Fatal("missing direct option, volume identity, or TLS state")
+		}
+		return g
+	}
+	writeSetting("file")
+	if g := checkSafe(); g.RPCUnavailable == "" || len(g.Targets) != 0 {
+		t.Fatal("unsupported storage should require explicit direct mode")
+	}
+	writeSetting("s3")
+	for _, session := range []struct {
+		key, name, uuid string
+		closed          bool
+	}{
+		{"active", p.Name, "uuid", false},
+		{"previous", p.Name, "old-uuid", false},
+		{"other", "another-volume", "uuid", false},
+		{"closed", p.Name, "uuid", true},
+	} {
+		s.mounts.sessions.Store(session.key, &mountSession{
+			setting: jfsclient.Setting{Name: session.name, UUID: session.uuid},
+			closed:  session.closed, process: t.Context(),
+		})
+	}
+	g := checkSafe()
+	if g.ActiveRPC != 1 {
+		t.Fatalf("active RPC mounts = %d, want 1", g.ActiveRPC)
+	}
+	if g.ClientMetaURL != "djfs://console.example/shared" || g.ClientStorage != "https://public.example/mybucket" || g.MountAccess != filesystem.MountReadOnly || g.TokenFile != "shared.token" || len(g.Targets) != 3 || g.STSMode != "storage" || g.STSWarning != "" || g.TokenRevoked {
+		t.Fatalf("unexpected public guide: %+v", g)
+	}
+	if err := os.WriteFile(s.stateConfig.KeyFile, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var old rpcGuide
+	var downloaded mountCredential
+	if json.Unmarshal(run("mount-guide", 200), &old) != nil || json.Unmarshal(run("mount-token", 200), &downloaded) != nil || old.Token == "" || old.Token != downloaded.Token || downloaded.URL != g.ClientMetaURL {
+		t.Fatal("legacy guide and explicit download must agree")
+	}
+	s.records.MountTokens = map[string]statestore.MountTokenState{mountTokenBinding(p, "uuid"): {Revoked: true}}
+	if g := checkSafe(); !g.TokenRevoked || g.RPCUnavailable != "" {
+		t.Fatal("revoked token must remain manageable")
+	}
+	run("mount-token", 409)
+	run("mount-guide?mode=invalid", 400)
 }

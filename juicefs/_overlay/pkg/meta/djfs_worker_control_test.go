@@ -37,7 +37,7 @@ func TestDJFSWorkerControlValidatesIdentityWithoutExtendingLease(t *testing.T) {
 	defer stop()
 	w := &worker{native: native, ctx: ctx, stop: stop, handoff: 27, init: workerInit{Name: "volume", UUID: "uuid", Storage: "s3", Bucket: "private-bucket", ClientBucket: "client-bucket", WorkerKey: "private-key"}}
 	lease := newWorkerLease(time.Minute)
-	h := mountWorkerHandler{w, lease}
+	h := mountWorkerHandler{w: w, lease: lease}
 	request := func(method, key string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "/worker-state", nil)
 		r.Header.Set("X-Djfs-Worker-Key", key)
@@ -111,7 +111,7 @@ func TestDJFSWorkerRevocationClosesNativeSessionOnce(t *testing.T) {
 	defer stop()
 	native := &detachedTestMeta{}
 	w := &worker{ctx: ctx, stop: stop, native: native, started: true, init: workerInit{WorkerKey: "key"}}
-	h := mountWorkerHandler{w, newWorkerLease(time.Minute)}
+	h := mountWorkerHandler{w: w, lease: newWorkerLease(time.Minute)}
 	r := httptest.NewRequest(http.MethodDelete, "/worker-state", nil)
 	r.Header.Set("X-Djfs-Worker-Key", "key")
 	out := httptest.NewRecorder()

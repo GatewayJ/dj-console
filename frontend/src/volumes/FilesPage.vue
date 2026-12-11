@@ -2,6 +2,9 @@
 import { computed, ref, watch } from "vue";
 import { api, volumeURL } from "../api.js";
 import { useResource } from "../useResource.js";
+import Icon from "../components/Icon.vue";
+import Skeleton from "../components/Skeleton.vue";
+import { notify } from "../components/feedback.js";
 import Modal from "../components/Modal.vue";
 import ActionForm from "../components/ActionForm.vue";
 import VolumeView from "./VolumeView.vue";
@@ -69,6 +72,7 @@ function action(op, preset = {}) {
 }
 function connected(name, tab) {
   volumeQuery.value = "";
+  notify(modal.value === "format" ? "初始化任务已提交" : "卷连接已保存");
   modal.value = "";
   select(name, tab);
   refresh();
@@ -78,11 +82,11 @@ function connected(name, tab) {
   <div class="head">
     <h1>文件系统</h1>
     <div class="actions">
-      <button class="primary" @click="modal = 'new'">创建文件系统</button>
+      <button class="primary with-icon" @click="modal = 'new'"><Icon name="plus" />创建文件系统</button>
     </div>
   </div>
   <div class="error" role="alert" id="notice">{{ error }}</div>
-  <p v-if="!volumes && !error">正在读取…</p>
+  <Skeleton v-if="!volumes && !error" />
   <div class="shelf" v-if="active">
     <aside>
       <h2>可访问的卷 · {{ volumes.length }}</h2>
@@ -90,13 +94,13 @@ function connected(name, tab) {
       <div class="volume-list">
         <button
           v-for="v in filteredVolumes"
-          :key="v.Name"
+          :key="v.Name" :title="v.Name + ' · ' + v.Tenant"
           class="volume"
           :class="{ chosen: v.Name === active.Name }"
           :aria-current="v.Name === active.Name ? 'true' : undefined"
           @click="select(v.Name)"
         >
-          {{ v.Name }}
+          <span>{{ v.Name }}</span>
           <small>{{ v.Tenant }}</small>
         </button>
         <p v-if="!filteredVolumes.length" class="empty">没有匹配的卷</p>
@@ -149,7 +153,11 @@ function connected(name, tab) {
   </div>
   <section v-else-if="volumes" class="panel">
     <h2>文件系统列表</h2>
-    <p class="empty">当前账号尚无可访问的卷</p>
+    <div class="empty">
+      <Icon name="layers" :size="28" />
+      <p>当前账号尚无可访问的卷</p>
+      <button class="link" @click="modal = 'new'">初始化新卷或接入已有 JuiceFS 卷</button>
+    </div>
   </section>
   <Modal
     v-if="modal"

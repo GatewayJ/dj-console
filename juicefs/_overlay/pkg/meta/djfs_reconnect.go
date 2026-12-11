@@ -132,8 +132,23 @@ func replayableMountCall(op string) bool {
 }
 
 func (m *rpcMeta) post(ctx context.Context, path string, data []byte) (*http.Response, error) {
+	return m.postPayload(ctx, path, mountPayload{raw: data})
+}
+
+func (p *mountPayload) sendHTTP(ctx context.Context, m *rpcMeta, path string) (*http.Response, error) {
+	if p.who != nil {
+		body, err := encodeMountRequest(*p.who, p.arg)
+		if err != nil {
+			return nil, err
+		}
+		p.raw, p.who = body, nil
+	}
+	return m.postOnce(ctx, path, p.raw)
+}
+
+func (m *rpcMeta) postPayload(ctx context.Context, path string, payload mountPayload) (*http.Response, error) {
 	if m.id == "" || m.ctx == nil {
-		return m.postOnce(ctx, path, data)
+		return payload.sendHTTP(ctx, m, path)
 	}
 	op, _, _ := strings.Cut(strings.TrimPrefix(path, m.id), "?")
 	replayed := false
@@ -144,7 +159,15 @@ func (m *rpcMeta) post(ctx context.Context, path string, data []byte) (*http.Res
 		if err := waitWorker(ctx, m.reconnect(false)); err != nil {
 			return nil, err
 		}
-		res, err := m.postOnce(ctx, path, data)
+		if m.reads != nil && !replayed {
+			if res := m.reads.try(ctx, m, op, payload); res != nil {
+				return res, nil
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		res, err := payload.sendHTTP(ctx, m, path)
 		if err == nil || ctx.Err() != nil || !transientMountError(err) {
 			return res, err
 		}
@@ -158,5 +181,6 @@ func (m *rpcMeta) post(ctx context.Context, path string, data []byte) (*http.Res
 		if err := waitWorker(ctx, attempt); err != nil {
 			return nil, err
 		}
+		m.rpcRetries.Add(1)
 	}
 }

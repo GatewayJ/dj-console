@@ -1,4 +1,5 @@
 <script setup>
+import Skeleton from "../components/Skeleton.vue";
 import { computed, ref } from "vue";
 import { api } from "../api.js";
 import { useResource } from "../useResource.js";
@@ -36,7 +37,7 @@ const display = computed(() => {
   </div>
   <p class="cell-identity"><span v-for="(v,k) in record" :key="k"><strong>{{ k }}</strong> = {{ v }}</span></p>
   <p v-if="error" class="error" role="alert">{{ error }} <button @click="refresh">重新读取</button></p>
-  <p v-else-if="pending">正在读取字段…</p>
+  <Skeleton v-else-if="pending" />
   <template v-else-if="data">
     <p class="muted">{{ field }} · {{ data.Format === "hex" ? "十六进制" : data.Pretty && !raw ? "JSON" : "原文" }}<template v-if="data.Total >= 0"> · {{ data.Total.toLocaleString() }} {{ data.Unit }}</template></p>
     <pre tabindex="0" aria-label="字段内容" class="cell-content">{{ display }}</pre>

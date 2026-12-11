@@ -18,15 +18,19 @@ import (
 func TestMountWorkerSurvivesLauncherProcessGroup(t *testing.T) {
 	const helperDir = "DJFS_TEST_LAUNCHER_DIR"
 	if dir := os.Getenv(helperDir); dir != "" {
-		if err := LaunchMountWorker(context.Background(), filepath.Join(dir, "cli"), []byte(dir+"\n")); err != nil {
+		if _, err := startMetadataServer(dir, filepath.Join(dir, "cli"), DefaultPoolLimit, true); err != nil {
 			t.Fatal(err)
 		}
 		fmt.Println("ready")
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		return
 	}
-	dir := t.TempDir()
-	script := "#!/bin/sh\nIFS= read -r dir\nprintf '{\"Protocol\":1}\\n'\ni=0\nwhile [ \"$i\" -lt 100 ]; do\n  if [ -e \"$dir/probe\" ]; then : > \"$dir/continued\"; exit 0; fi\n  sleep 0.05\n  i=$((i+1))\ndone\n"
+	dir, err := os.MkdirTemp("", "djfs-group-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	script := "#!/bin/sh\ndir=${0%/*}\ni=0\nwhile [ \"$i\" -lt 100 ]; do\n  if [ -e \"$dir/probe\" ]; then : > \"$dir/continued\"; exit 0; fi\n  sleep 0.05\n  i=$((i+1))\ndone\n"
 	if err := os.WriteFile(filepath.Join(dir, "cli"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}

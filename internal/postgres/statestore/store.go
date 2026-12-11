@@ -23,9 +23,10 @@ type Config struct {
 	KeyFile  string `json:"key_file"`
 }
 type Store struct {
-	mu    sync.Mutex
-	conn  *pgx.Conn
-	table string
+	mu     sync.Mutex
+	conn   *pgx.Conn
+	table  string
+	tokens string
 }
 
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
@@ -45,7 +46,7 @@ func Open(ctx context.Context, c Config) (*Store, error) {
 	}
 	schema := pgx.Identifier{c.Schema}.Sanitize()
 	tab := pgx.Identifier{c.Schema, c.Table}.Sanitize()
-	s := &Store{conn: conn, table: tab}
+	s := &Store{conn: conn, table: tab, tokens: tokenTable(c)}
 	var got bool
 	e = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtextextended($1,0))", "juicefs-console-store:"+tab).Scan(&got)
 	if e != nil || !got {
@@ -60,7 +61,11 @@ func Open(ctx context.Context, c Config) (*Store, error) {
 		if e := tx.QueryRow(ctx, `SELECT nspowner=current_user::regrole AND NOT EXISTS (SELECT FROM aclexplode(coalesce(nspacl,acldefault('n',nspowner))) a WHERE a.grantee<>nspowner) FROM pg_namespace WHERE nspname=$1`, c.Schema).Scan(&private); e != nil || !private {
 			return errors.New("state_store 需要当前账号独占的 schema")
 		}
-		return s.prepareTable(ctx, tx)
+		if err := s.prepareTable(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "CREATE TABLE IF NOT EXISTS "+s.tokens+" (binding text PRIMARY KEY, generation text NOT NULL CHECK(generation <> ''), revoked boolean NOT NULL)")
+		return err
 	})
 	if e != nil {
 		conn.Close(ctx)

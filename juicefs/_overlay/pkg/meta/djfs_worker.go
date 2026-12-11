@@ -1,32 +1,29 @@
 package meta
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
-	"os"
-	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
+	"github.com/juicedata/juicefs/pkg/utils"
 	"github.com/vmihailenco/msgpack/v5"
 )
 
 type workerInit struct {
-	Socket, WorkerKey, MetaURL, UUID, Name, Storage, ClientBucket, Bucket string
-	Config                                                                Config
-	Shards                                                                int
-	ReadOnly                                                              bool
-	Info                                                                  SessionInfo
+	WorkerKey, MetaURL, UUID, Name, Storage, ClientBucket, Bucket string
+	Config                                                        Config
+	Shards                                                        int
+	ReadOnly                                                      bool
+	Info                                                          SessionInfo
 }
 type worker struct {
 	native        Meta
@@ -39,11 +36,13 @@ type worker struct {
 	claimedFormat *Format
 	started       bool
 	recorded      bool
+	closeErr      error
 	dumpMu        sync.Mutex
 	closing       atomic.Bool
 	operations    context.Context
 	endOperations context.CancelFunc
 	metrics       workerMetrics
+	activity      workerActivity
 	serial        atomic.Uint64
 	dirs          sync.Map
 	events        eventQueue
@@ -68,14 +67,57 @@ type decoderKey struct{}
 func decode(r *http.Request, arg any) error {
 	return r.Context().Value(decoderKey{}).(*msgpack.Decoder).Decode(arg)
 }
-func writeValue(w http.ResponseWriter, v any) { _ = msgpack.NewEncoder(w).Encode(v) }
+
+// A small attribute reply otherwise reaches net/http one field at a time.
+// Keep the buffer bounded so a large readdir can still stream its results.
+var mountWriters = sync.Pool{New: func() any { return bufio.NewWriter(nil) }}
+
+func writeValue(w http.ResponseWriter, v any) {
+	writeMountValue(w, v, false)
+}
+
+// A negotiated directory page has a fixed field order. Encoding the fields
+// as arrays avoids repeating every attribute name for each directory entry.
+func writeMountValue(w http.ResponseWriter, v any, asArray bool) {
+	// The read stream already owns a complete response buffer for framing.
+	if reply, ok := w.(*readResponse); ok {
+		reply.failed = failedReply(v)
+		enc := acquireMountEncoder(&reply.Buffer)
+		enc.UseArrayEncodedStructs(reply.compact)
+		if err := encodeReadResponse(enc, v, reply.compact); err != nil {
+			reply.status = http.StatusInternalServerError
+		}
+		msgpack.PutEncoder(enc)
+		return
+	}
+	if response, ok := w.(*observedReply); ok {
+		response.failed = failedReply(v)
+	}
+	buf := mountWriters.Get().(*bufio.Writer)
+	buf.Reset(w)
+	enc := acquireMountEncoder(buf)
+	enc.UseArrayEncodedStructs(asArray)
+	if enc.Encode(v) == nil {
+		_ = buf.Flush()
+	}
+	msgpack.PutEncoder(enc)
+	buf.Reset(nil)
+	mountWriters.Put(buf)
+}
+
+func decodeOperation(w http.ResponseWriter, dec *msgpack.Decoder, arg any) bool {
+	if decodeMountValue(dec, arg) != nil {
+		http.Error(w, "invalid operation parameters", 400)
+		return false
+	}
+	return true
+}
+
 func serveTyped[A, R any](w http.ResponseWriter, r *http.Request, fn func(A) R) bool {
 	var arg A
-	if decode(r, &arg) != nil {
-		http.Error(w, "invalid operation parameters", 400)
-		return true
+	if decodeOperation(w, r.Context().Value(decoderKey{}).(*msgpack.Decoder), &arg) {
+		writeValue(w, fn(arg))
 	}
-	writeValue(w, fn(arg))
 	return true
 }
 
@@ -99,64 +141,59 @@ func (w *worker) publicFormat(f *Format) (*Format, error) {
 	return f, nil
 }
 
-// ServeMountWorker accepts a private bootstrap on stdin, then serves its native
-// session from the Unix socket independently of the launching Console.
-func ServeMountWorker() error {
-	// Startup can outlive a crashed launcher while the driver is connecting.
-	starting := time.AfterFunc(45*time.Second, func() { os.Exit(1) })
-	defer starting.Stop()
-	init := workerInit{Config: *DefaultConf()}
-	if err := json.NewDecoder(os.Stdin).Decode(&init); err != nil {
-		return err
+// Preserve the original direct-client behavior while giving remote mounts a
+// private root namespace and joining their background work on shutdown.
+func (m *baseMeta) trashName() string {
+	if m.mountTrash != "" {
+		return m.mountTrash
 	}
-	_ = os.Stdin.Close()
-	if init.WorkerKey == "" {
-		return errors.New("missing worker credential")
+	return TrashName
+}
+
+func (m *baseMeta) runSessionTask(fn func()) {
+	if m.mountStop == nil {
+		go fn()
+		return
 	}
-	u, err := url.Parse(init.MetaURL)
-	if err != nil || u.Scheme != "postgres" {
-		return errors.New("expected PostgreSQL volume")
+	m.sessWG.Go(fn)
+}
+
+// WithTimeout may return while the operation is still using the SQL pool.
+// Keep the session's reference until the native operation has actually ended.
+func (m *baseMeta) withSessionTimeout(ctx context.Context, fn func(context.Context) error, timeout time.Duration) error {
+	if m.mountStop == nil {
+		return utils.WithTimeout(ctx, fn, timeout)
 	}
-	c := init.Config
-	c.DJTokenFile = ""
-	c.existingSchemaOnly = true
-	c.mountBackupBucket = init.ClientBucket
-	c.Sid = 0
-	c.ReadOnly = c.ReadOnly || init.ReadOnly
-	if c.DirStatFlushPeriod < 0 {
-		return errors.New("invalid directory statistics interval")
+	m.sessWG.Add(1)
+	return utils.WithTimeout(ctx, func(ctx context.Context) error {
+		defer m.sessWG.Done()
+		return fn(ctx)
+	}, timeout)
+}
+
+func (m *baseMeta) sleepSession(ctx Context, d time.Duration) bool {
+	if m.mountStop == nil || ctx == nil {
+		utils.SleepWithJitter(d)
+		return true
 	}
-	c.SelfCheck()
-	c.remoteInfo = &init.Info
-	creator := metaDrivers["postgres"]
-	if creator == nil {
-		return errors.New("PostgreSQL metadata driver is not compiled into this JuiceFS binary")
+	timer := time.NewTimer(utils.JitterIt(d))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
-	native, err := creator("postgres", strings.TrimPrefix(init.MetaURL, "postgres://"), &c)
-	if err != nil {
-		return errors.New("cannot connect to volume database")
-	}
-	defer native.Shutdown()
-	f, err := native.Load(true)
-	if err != nil {
-		return errors.New("cannot load volume format")
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+}
+
+func newWorker(parent context.Context, native Meta, init workerInit) *worker {
+	ctx, stop := context.WithCancel(parent)
 	operations, endOperations := context.WithCancel(ctx)
-	defer endOperations()
+	init.MetaURL = ""
 	w := &worker{native: native, init: init, ctx: ctx, stop: stop, operations: operations, endOperations: endOperations, events: newEventQueue()}
-	if _, err := w.publicFormat(f); err != nil {
-		return err
-	}
-	listener, err := net.Listen("unix", init.Socket)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-	if err := os.Chmod(init.Socket, 0600); err != nil {
-		return err
-	}
+	base := native.getBase()
+	base.mountStop = stop
+	base.mountTrash = ".trash"
 	native.OnMsg(DeleteSlice, func(args ...any) error {
 		return w.emit(event{Kind: "delete", Slice: args[0].(uint64), Size: args[1].(uint32)})
 	})
@@ -166,52 +203,13 @@ func ServeMountWorker() error {
 	native.OnReload(func(f *Format) {
 		v, e := w.publicFormat(f)
 		if e != nil {
-			stop()
+			w.stop()
 			return
 		}
 		// This callback runs on the native session heartbeat goroutine.
 		w.events.enqueue(event{Kind: "reload", Format: v})
 	})
-	lease := newWorkerLease(mountWorkerIdle)
-	go lease.watch(ctx, stop)
-	site := &http.Server{Handler: mountWorkerHandler{w, lease}, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
-	// A lost database or an interrupted native job can delay the driver's
-	// cleanup. Stop refreshing the SID even if native teardown cannot complete.
-	finished := make(chan struct{})
-	defer close(finished)
-	go func() {
-		<-ctx.Done()
-		timer := time.NewTimer(30 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-			os.Exit(1)
-		case <-finished:
-		}
-	}()
-	drained := make(chan struct{})
-	go func() {
-		defer close(drained)
-		<-ctx.Done()
-		timeout, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if site.Shutdown(timeout) != nil {
-			_ = site.Close()
-		}
-	}()
-	if err = json.NewEncoder(os.Stdout).Encode(struct{ Protocol int }{1}); err != nil {
-		return err
-	}
-	_ = os.Stdout.Close()
-	starting.Stop()
-	err = site.Serve(listener)
-	stop()
-	<-drained
-	_ = w.closeNativeSession()
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
+	return w
 }
 
 type dumpArgs struct {
@@ -241,11 +239,38 @@ func mountRequestBody(out http.ResponseWriter, r *http.Request, limit int64) (io
 }
 
 func (w *worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
+	op := strings.TrimPrefix(r.URL.Path, "/")
+	if w.activity.volume != nil {
+		start := time.Now()
+		w.activity.touch(start)
+		if name := measuredOperations[op]; name != "" {
+			response := &observedReply{ResponseWriter: out}
+			out = response
+			defer func() { w.activity.observe(name, start, response.failed) }()
+		}
+	}
 	body, ok := mountRequestBody(out, r, maxMountRequestSize)
 	if !ok {
 		return
 	}
-	op := strings.TrimPrefix(r.URL.Path, "/")
+	if r.Method == http.MethodPut && r.URL.Path == "/volume-format" {
+		w.serveOperation(r.Context(), out, op, nil, r, body)
+		return
+	}
+	dec := acquireMountDecoder(body)
+	defer dec.release()
+	w.serveOperation(r.Context(), out, op, dec.Decoder, r, nil)
+}
+
+// A read stream already delimits each request. Both transports share caller
+// validation, session locking, cancellation and native dispatch. Only HTTP
+// requests can reach the control, inspection and progress endpoints.
+func (w *worker) serveOperation(parent context.Context, out http.ResponseWriter, op string, dec *msgpack.Decoder, r *http.Request, resumeBody io.Reader) {
+	var who caller
+	if dec != nil && decodeMountValue(dec, &who) != nil {
+		http.Error(out, "invalid caller", 400)
+		return
+	}
 	// Callback polls and replies must keep running while CloseSession drains
 	// native slice deletion and compaction. Every metadata operation is drained
 	// before native state is closed, including a blocking lock request.
@@ -268,46 +293,48 @@ func (w *worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if r.Method == http.MethodPut && r.URL.Path == "/volume-format" {
-		w.resume(out, r, body)
+	if dec == nil {
+		w.resume(out, r, resumeBody)
 		return
 	}
-	dec := msgpack.NewDecoder(body)
-	var who caller
-	if dec.Decode(&who) != nil {
-		http.Error(out, "invalid caller", 400)
-		return
-	}
-	r = r.WithContext(context.WithValue(r.Context(), decoderKey{}, dec))
 	if len(who.GIDs) == 0 {
 		who.GIDs = []uint32{0}
 	}
-	if !callback && op != "Shutdown" {
-		ctx, cancel := context.WithCancel(r.Context())
-		detach := context.AfterFunc(w.operations, cancel)
-		defer func() { detach(); cancel() }()
-		r = r.WithContext(ctx)
-	}
-	base := WrapWithCancel(r.Context(), who.PID, who.UID, who.GIDs)
-	defer base.Cancel()
 	if who.OS != "" {
-		base = base.WithValue(remoteOSKey{}, who.OS)
+		parent = context.WithValue(parent, remoteOSKey{}, who.OS)
 	}
 	if who.Behavior != "" {
-		base = base.WithValue(CtxKey("behavior"), who.Behavior)
+		parent = context.WithValue(parent, CtxKey("behavior"), who.Behavior)
+	}
+	base := WrapWithCancel(parent, who.PID, who.UID, who.GIDs)
+	defer base.Cancel()
+	// Stream cancellation is connected to operations once per connection.
+	if r != nil && !callback && op != "Shutdown" {
+		detach := context.AfterFunc(w.operations, base.Cancel)
+		defer detach()
 	}
 	ctx := workerContext{Context: base, permission: who.Check, primaryGroup: base.Gid()}
 	if who.PrimaryGroup != nil {
 		ctx.primaryGroup = *who.PrimaryGroup
 	}
-	if w.inspect(ctx, out, r, op) {
-		return
+	if r != nil {
+		r = r.WithContext(context.WithValue(base, decoderKey{}, dec))
+		if w.inspect(ctx, out, r, op) {
+			return
+		}
 	}
 	if !callback && !w.started && op != "NewSession" && op != "Chroot" && op != "Shutdown" && op != "DumpMeta" {
 		http.Error(out, "inactive mount session", 409)
 		return
 	}
-	if dispatchMount(w.native, ctx, out, r, op) {
+	if dispatchMount(w.native, ctx, out, dec, op) {
+		return
+	}
+	if r == nil {
+		http.Error(out, "invalid stream operation", http.StatusBadRequest)
+		return
+	}
+	if dispatchProgress(w.native, ctx, out, r, op) {
 		return
 	}
 	switch op {
@@ -321,14 +348,11 @@ func (w *worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 			writeValue(out, w.native.getBase().conf.Sid)
 			return
 		}
-		// A private worker serves one mount. Match the name selected by
-		// vfs.NewVFS after the mount has resolved its subdirectory.
+		// vfs.NewVFS selects the internal prefix after the initial Chroot.
 		if w.init.Config.DJPrefixInternal {
-			TrashName = ".jfs" + TrashName
+			w.native.getBase().mountTrash = ".jfs.trash"
 		}
 		if w.native.NewSession(record) != nil {
-			// v1.4.2 may already have started background goroutines. The
-			// foreground CLI exits on this error; retire this worker as well.
 			w.closing.Store(true)
 			w.stop()
 			http.Error(out, "cannot start session", 502)
@@ -336,18 +360,15 @@ func (w *worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		}
 		w.metrics.init(w.native, !w.init.Config.NoBGJob)
 		w.started, w.recorded = true, record
+		w.activity.sid.Store(w.native.getBase().conf.Sid)
 		writeValue(out, w.native.getBase().conf.Sid)
 	case "Shutdown":
 		if w.stop != nil {
 			defer w.stop()
 		}
-		if w.started {
-			err := w.native.CloseSession()
-			w.started = false
-			if err != nil {
-				http.Error(out, "cannot close session", 502)
-				return
-			}
+		if err := w.closeNativeSessionLocked(); err != nil {
+			http.Error(out, "cannot close session", 502)
+			return
 		}
 		writeValue(out, true)
 	case "FlushSession":

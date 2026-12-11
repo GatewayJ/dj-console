@@ -1,7 +1,6 @@
 package jfsclient
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,10 +32,10 @@ type MountWorker struct {
 }
 
 type workerInit struct {
-	Socket, WorkerKey, MetaURL, UUID, Name, Storage, Bucket, ClientBucket string
-	Shards                                                                int
-	Config, Info                                                          json.RawMessage
-	ReadOnly                                                              bool
+	WorkerKey, MetaURL, UUID, Name, Storage, Bucket, ClientBucket string
+	Shards                                                        int
+	Config, Info                                                  json.RawMessage
+	ReadOnly                                                      bool
 }
 
 type workerTransport struct {
@@ -52,7 +50,10 @@ func newWorkerTransport(socket, key string) *workerTransport {
 }
 
 func (t *workerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	out := req.Clone(req.Context())
+	// RoundTrip only adds the private session header. Preserve the caller's
+	// request while sharing the URL, body and cancellation context.
+	out := req.WithContext(req.Context())
+	out.Header = req.Header.Clone()
 	out.Header.Set("X-Djfs-Worker-Key", t.key)
 	return t.socket.RoundTrip(out)
 }
@@ -99,85 +100,54 @@ func StopMountWorker(ctx context.Context, socket, key string) error {
 	return workerCommand(ctx, t, http.MethodDelete)
 }
 
-func (r *Runner) StartMountWorker(startup, lifetime context.Context, socket, key string, p filesystem.Profile, f Setting, clientBucket string, config, info json.RawMessage) (*MountWorker, error) {
+func mountDatabase(p filesystem.Profile) (workerInit, error) {
 	addr, err := url.Parse(p.MetaURL)
-	if err != nil || addr.Scheme != "postgres" || key == "" {
-		return nil, errors.New("invalid PostgreSQL worker configuration")
+	if err != nil || addr.Scheme != "postgres" {
+		return workerInit{}, errors.New("invalid PostgreSQL worker configuration")
 	}
 	addr.User = url.UserPassword(addr.User.Username(), p.MetadataPassword())
-	init := workerInit{Socket: socket, WorkerKey: key, MetaURL: addr.String(), UUID: f.UUID, Name: p.Name, Storage: f.Storage, Bucket: f.Bucket, ClientBucket: clientBucket, Shards: f.Shards, Config: config, Info: info, ReadOnly: p.MountAccess == filesystem.MountReadOnly}
-	data, err := json.Marshal(init)
+	return workerInit{MetaURL: addr.String(), Name: p.Name}, nil
+}
+
+func (r *Runner) StartMountWorker(startup, lifetime context.Context, key string, p filesystem.Profile, f Setting, clientBucket string, config, info json.RawMessage) (*MountWorker, error) {
+	if key == "" {
+		return nil, errors.New("empty mount worker key")
+	}
+	init, err := mountDatabase(p)
 	if err != nil {
 		return nil, err
 	}
-	if r.MountWorkerLauncher != nil {
-		err = r.MountWorkerLauncher(startup, data)
-	} else {
-		err = LaunchMountWorker(startup, r.CLI, data)
-	}
-	if err != nil {
+	init.WorkerKey, init.UUID, init.Storage = key, f.UUID, f.Storage
+	init.Bucket, init.ClientBucket, init.Shards = f.Bucket, clientBucket, f.Shards
+	init.Config, init.Info, init.ReadOnly = config, info, p.MountAccess == filesystem.MountReadOnly
+	if err := r.Metadata.request(startup, "workers", init, nil); err != nil {
 		return nil, err
 	}
-	worker, err := r.ReconnectMountWorker(startup, lifetime, socket, key, f, clientBucket)
+	worker, err := r.ReconnectMountWorker(startup, lifetime, r.Metadata.Socket, key, f, clientBucket)
 	if err != nil {
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = StopMountWorker(cleanup, socket, key)
+		_ = StopMountWorker(cleanup, r.Metadata.Socket, key)
 	}
 	return worker, err
-}
-
-// LaunchMountWorker waits for the native PostgreSQL driver and the private
-// listener. After readiness the worker owns its lifetime, including its lease.
-func LaunchMountWorker(ctx context.Context, cli string, bootstrap []byte) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	cmd := exec.Command(cli, "djfs-meta-worker")
-	detachMountProcess(cmd)
-	cmd.Env = childEnv(filesystem.Profile{})
-	cmd.Stdin = bytes.NewReader(bootstrap)
-	output, childOutput, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer output.Close()
-	cmd.Stdout = childOutput
-	err = cmd.Start()
-	_ = childOutput.Close()
-	if err != nil {
-		return errors.New("cannot start paired JuiceFS worker")
-	}
-	done := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(done) }()
-	ready := make(chan bool, 1)
-	go func() {
-		var reply struct{ Protocol int }
-		ready <- json.NewDecoder(io.LimitReader(output, 4096)).Decode(&reply) == nil && reply.Protocol == 1
-	}()
-	select {
-	case ok := <-ready:
-		if ok {
-			return nil
-		}
-	case <-ctx.Done():
-	}
-	_ = cmd.Process.Kill()
-	<-done
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return errors.New("cannot start paired JuiceFS worker")
 }
 
 func (r *Runner) ReconnectMountWorker(startup, lifetime context.Context, socket, key string, f Setting, clientBucket string) (*MountWorker, error) {
 	if key == "" {
 		return nil, ErrMountWorkerGone
 	}
-	t := newWorkerTransport(socket, key)
+	var t *workerTransport
+	closeTransport := func() {}
+	if r.Metadata != nil && socket == r.Metadata.Socket {
+		t = &workerTransport{socket: r.Metadata.transport, key: key}
+	} else {
+		// An existing mount from the per-process server still has a private socket.
+		t = newWorkerTransport(socket, key)
+		closeTransport = t.socket.CloseIdleConnections
+	}
 	res, err := workerControl(startup, t, http.MethodGet)
 	if err != nil {
-		t.socket.CloseIdleConnections()
+		closeTransport()
 		return nil, err
 	}
 	defer res.Body.Close()
@@ -192,11 +162,11 @@ func (r *Runner) ReconnectMountWorker(startup, lifetime context.Context, socket,
 		Shards                                                          int
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&state); err != nil {
-		t.socket.CloseIdleConnections()
+		closeTransport()
 		return nil, err
 	}
 	if state.Protocol != 1 || state.Bucket != f.Bucket || json.Unmarshal(state.Format, &format) != nil || format.Name != f.Name || format.UUID != f.UUID || !strings.EqualFold(format.Storage, f.Storage) || format.Bucket != clientBucket || format.Shards != f.Shards || format.AccessKey != "" || format.SecretKey != "" || format.SessionToken != "" {
-		t.socket.CloseIdleConnections()
+		closeTransport()
 		return nil, ErrMountWorkerGone
 	}
 	attachment, detach := context.WithCancel(lifetime)
@@ -210,7 +180,7 @@ func (r *Runner) ReconnectMountWorker(startup, lifetime context.Context, socket,
 		}()
 	})
 	go func() {
-		defer t.socket.CloseIdleConnections()
+		defer closeTransport()
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		for {

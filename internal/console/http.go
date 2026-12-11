@@ -57,6 +57,7 @@ func (s *server) registerAPI(mux routeRegistrar) {
 	s.registerSessions(mux)
 	s.registerVolumes(mux)
 	s.registerJobs(mux)
+	s.registerMonitoring(mux)
 }
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
@@ -108,7 +109,9 @@ func (s *server) apiHandler(mux *http.ServeMux) http.Handler {
 			}
 		}
 		switch pattern {
-		case "PUT /api/config", "POST /api/config/reload":
+		case "GET /api/client-binary", "GET /api/client-binary/info":
+			// The CLI path is fixed at startup. A download must not block a reload.
+		case "PUT /api/config", "POST /api/config/reload", "POST /api/volumes/{name}/mount-token/rotate", "POST /api/volumes/{name}/mount-token/revoke":
 			s.configGate.Lock()
 			defer s.configGate.Unlock()
 		default:

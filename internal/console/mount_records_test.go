@@ -146,10 +146,13 @@ func TestRestoreOriginalMountWorker(t *testing.T) {
 	if handoff.Code != 503 || handoff.Header().Get("X-Djfs-Unsent") != "1" {
 		t.Fatal("handoff lost mount during recovery", handoff.Code)
 	}
+	if snapshot := s.mountSnapshot(); snapshot.Recovering != 1 || snapshot.Active != 0 || snapshot.Sessions[0].State != "recovering" {
+		t.Fatalf("pending session missing from monitor: %+v", snapshot)
+	}
 	close(permit)
 	deadline := time.After(5 * time.Second)
 	for {
-		if _, ok := s.mounts.sessions.Load(id); ok {
+		if _, ok := s.mounts.sessions.Load(id); ok && s.mountSnapshot().Recovered == 1 {
 			break
 		}
 		select {
@@ -161,6 +164,10 @@ func TestRestoreOriginalMountWorker(t *testing.T) {
 	got, ok := s.mounts.sessions.Load(id)
 	if !ok || got.(*mountSession).handoff.Load() != 37 || got.(*mountSession).access != storageiam.ReadOnly {
 		t.Fatal("failed to restore original worker")
+	}
+	snapshot := s.mountSnapshot()
+	if snapshot.Recovering != 0 || snapshot.Active != 1 || snapshot.Recovered != 1 || snapshot.LastRecovery.IsZero() || !snapshot.Sessions[0].RecoveredAt.Equal(snapshot.LastRecovery) || probes.Load() != 0 {
+		t.Fatalf("invalid restored session metrics: %+v", snapshot)
 	}
 	response := httptest.NewRecorder()
 	s.mountHTTP(response, req)
@@ -180,5 +187,8 @@ func TestRestoreOriginalMountWorker(t *testing.T) {
 	}
 	if _, err = os.Stat(files.filename(id)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("replaced volume still has a reconnectable session")
+	}
+	if snapshot := s.mountSnapshot(); snapshot.RecoveryFailures != 1 || snapshot.Recovered != 1 {
+		t.Fatalf("rejected recovery was not counted: %+v", snapshot)
 	}
 }

@@ -1,4 +1,5 @@
 <script setup>
+import Skeleton from "../components/Skeleton.vue";
 import { ref, computed } from "vue";
 import { api, volumeURL } from "../api.js";
 import { bytes } from "../format.js";
@@ -128,7 +129,7 @@ const storageTasks = [
         ]"
       />
     </template>
-    <p v-else>正在读取…</p>
+    <Skeleton v-else />
     <div class="bar">
       <button v-if="error || stats" @click="emit('directory', '/.trash')">浏览小时目录</button>
       <button @click="trash = false">关闭</button>

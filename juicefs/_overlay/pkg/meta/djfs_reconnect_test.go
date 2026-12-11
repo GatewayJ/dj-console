@@ -147,7 +147,11 @@ func TestDJFSRecoveryOfReadEventsAndSTS(t *testing.T) {
 			}
 			_ = msgpack.NewEncoder(out).Encode(responseGetAttr{ArgAttr: rpcPointer[Attr]{true, Attr{Length: 51}}})
 		case "/original/NextEvent":
-			if polls.Add(1) == 1 {
+			n := polls.Add(1)
+			if got := r.Header.Get("X-Djfs-RPC-Retries"); (n == 1 && got != "1") || (n == 2 && got != "2") {
+				t.Errorf("retry count at event poll %d: %q", n, got)
+			}
+			if n == 1 {
 				http.Error(out, "Console restart", http.StatusBadGateway)
 				return
 			}
@@ -334,5 +338,95 @@ func TestDJFSHandoffOpenCancellation(t *testing.T) {
 	defer cancel()
 	if _, err := m.openHandshake(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("handoff ignored parent deadline: %v", err)
+	}
+}
+
+func TestDJFSShutdownWaitsForReplyAfterEventPollEnds(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
+		started := make(chan struct{})
+		finish := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/original/Shutdown":
+				close(started)
+				<-finish
+				w.WriteHeader(status)
+				writeValue(w, true)
+			case "/original/NextEvent":
+				http.Error(w, "closed", http.StatusGone)
+			default:
+				t.Errorf("unexpected path %q", r.URL.Path)
+				http.NotFound(w, r)
+			}
+		}))
+		m := recoveringClient(t, server.URL)
+		done := make(chan error, 1)
+		go func() { done <- m.Shutdown() }()
+		<-started
+		var ev event
+		pollErr := m.call(t.Context(), "NextEvent", uint64(0), &ev)
+		close(finish)
+		err := <-done
+		server.Close()
+		if !terminalMountError(pollErr) {
+			t.Fatalf("poll: %v", pollErr)
+		}
+		var reply rpcHTTPError
+		if status == http.StatusOK && err != nil || status != http.StatusOK && (!errors.As(err, &reply) || reply.status != status) {
+			t.Fatalf("Shutdown status %d: %v", status, err)
+		}
+	}
+}
+
+type interruptibleMountCall struct {
+	Context
+	interrupt <-chan struct{}
+}
+
+func (c interruptibleMountCall) RPCInterrupt() (context.Context, <-chan struct{}) {
+	return c.Context, c.interrupt
+}
+
+func TestDJFSFUSEReadInterrupt(t *testing.T) {
+	for _, source := range []string{"fuse", "session"} {
+		t.Run(source, func(t *testing.T) {
+			received := make(chan struct{})
+			site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				close(received)
+				select {
+				case <-r.Context().Done():
+				case <-t.Context().Done():
+				}
+			}))
+			defer site.Close()
+			m := recoveringClient(t, site.URL)
+			defer m.cancel()
+			parent, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			interrupt := make(chan struct{})
+			ctx := interruptibleMountCall{WrapContext(parent), interrupt}
+			defer ctx.Cancel()
+			result := make(chan syscall.Errno, 1)
+			go func() { result <- m.GetAttr(ctx, 123, &Attr{}) }()
+			select {
+			case <-received:
+			case <-parent.Done():
+				t.Fatal("no request")
+			}
+			if source == "fuse" {
+				close(interrupt)
+			} else {
+				m.cancel()
+			}
+			select {
+			case st := <-result:
+				if st != syscall.EINTR {
+					t.Fatalf("canceled read returned %v", st)
+				}
+			case <-parent.Done():
+				t.Fatal("cancellation did not interrupt the read")
+			}
+		})
 	}
 }

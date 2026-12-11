@@ -1,10 +1,45 @@
 <script setup>
-import { ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
+import { api, volumeURL } from "../api.js";
+import { bytes } from "../format.js";
 import CopyButton from "../components/CopyButton.vue";
+import { copyText, notify } from "../components/feedback.js";
+import Modal from "../components/Modal.vue";
 import SecretField from "../components/SecretField.vue";
-const props = defineProps({ data: Object, direct: Boolean });
-function downloadToken() {
-  const blob = new Blob([props.data.Token + "\n"], { type: "text/plain" });
+
+const props = defineProps({ data: Object, volume: String, direct: Boolean });
+const emit = defineEmits(["edit", "toggle-mode", "refresh"]);
+const index = ref(0);
+const selected = computed(() => props.data.Targets?.[index.value]);
+const confirmation = ref("");
+const operation = ref(""), busy = ref(false), error = ref("");
+const binary = ref(null), checking = ref(false), binaryError = ref("");
+const stsNames = { storage: "对象存储地址", custom: "指定的 STS 地址", aws: "AWS AssumeRole" };
+const systems = { Linux: "linux", macOS: "darwin", Windows: "windows" };
+const compatibleOS = computed(() => binary.value?.OS === systems[selected.value?.Label]);
+const verification = {
+  Linux: "sha256sum ./juicefs",
+  macOS: "shasum -a 256 ./juicefs",
+  Windows: "Get-FileHash .\\juicefs.exe -Algorithm SHA256",
+};
+const controller = new AbortController();
+onBeforeUnmount(() => controller.abort());
+
+async function checkBinary() {
+  if (checking.value) return;
+  checking.value = true;
+  binaryError.value = "";
+  try {
+    binary.value = await api.get("/api/client-binary/info", controller.signal);
+  } catch (err) {
+    binaryError.value = err.message;
+  } finally {
+    checking.value = false;
+  }
+}
+
+function downloadToken(token) {
+  const blob = new Blob([token + "\n"], { type: "text/plain" });
   const link = document.createElement("a");
   const href = URL.createObjectURL(blob);
   link.href = href;
@@ -12,19 +47,88 @@ function downloadToken() {
   link.click();
   setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
-defineEmits(["edit", "toggle-mode"]);
-const index = ref(0);
+
+function confirmChange(action) {
+  if (busy.value) return;
+  error.value = "";
+  confirmation.value = "";
+  operation.value = action;
+}
+
+async function submitToken(action) {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = "";
+  try {
+    const url = volumeURL(props.volume) + "/mount-token";
+    if (action === "download" || action === "copy") {
+      const result = await api.post(url, {});
+      if (controller.signal.aborted) return;
+      if (!result.Token || result.URL !== props.data.ClientMetaURL)
+        throw new Error("卷连接已变更，请刷新挂载指南。");
+      if (action === "copy") {
+        await copyText(result.Token, "Token 已复制，请妥善保管");
+      } else {
+        downloadToken(result.Token);
+        notify("已开始下载 Token 文件");
+      }
+    } else {
+      await api.post(url + "/" + action, { UUID: props.data.UUID });
+      if (controller.signal.aborted) return;
+      notify(action === "rotate" ? "已重新签发 Token" : "已撤销卷 Token");
+      operation.value = "";
+      emit("refresh");
+    }
+  } catch (err) {
+    notify("Token 操作失败，请检查挂载指南。", true);
+    error.value = err.message;
+  } finally {
+    busy.value = false;
+  }
+}
 </script>
 <template>
-  <section class="panel">
+  <section class="panel guide">
     <div class="bar">
       <h2>挂载连接</h2>
-      <button v-if="data.CanEdit" @click="$emit('edit')">编辑连接</button>
+      <div class="actions">
+        <button v-if="data.CanSelectDirect" :disabled="busy" @click="emit('toggle-mode')">
+          {{ direct ? "查看 Token 挂载指南" : "查看数据库直连指南（含数据库凭证）" }}
+        </button>
+        <button v-if="data.CanEdit" :disabled="busy" @click="emit('edit')">编辑连接</button>
+      </div>
     </div>
-    <button v-if="data.CanSelectDirect" @click="$emit('toggle-mode')">
-      {{ direct ? "查看 Token 挂载指南" : "查看数据库直连指南（含数据库凭证）" }}
-    </button>
-    <p v-if="data.RPCUnavailable" class="error">{{ data.RPCUnavailable }}</p>
+    <template v-if="!direct">
+      <p v-if="data.RPCUnavailable" class="error" role="alert">{{ data.RPCUnavailable }}</p>
+      <template v-else>
+        <dl class="mount-info">
+          <dt>挂载地址</dt>
+          <dd><code>{{ data.ClientMetaURL }}</code><CopyButton label="复制地址" :text="data.ClientMetaURL" /></dd>
+          <dt>对象存储</dt>
+          <dd>{{ data.ClientStorage }}</dd>
+          <dt>Token 权限</dt>
+          <dd>{{ data.MountAccess === "read-only" ? "只读文件" : "读写文件" }} · 目录配额仅可查询</dd>
+          <dt>活跃 RPC 挂载</dt>
+          <dd>{{ data.ActiveRPC }} 个</dd>
+          <dt>STS 配置</dt>
+          <dd>{{ stsNames[data.STSMode] }}<span v-if="data.STSWarning" class="error">{{ data.STSWarning }}</span></dd>
+          <dt>卷 Token</dt>
+          <dd>
+            <strong v-if="data.TokenRevoked" class="warn">已撤销</strong>
+            <button v-else class="primary" :disabled="busy" @click="submitToken('download')">
+              {{ busy && !operation ? "正在获取…" : "下载 Token 文件" }}
+            </button>
+            <button v-if="!data.TokenRevoked" :disabled="busy" @click="submitToken('copy')">复制 Token</button>
+            <button :disabled="busy" @click="confirmChange('rotate')">重新签发 Token</button>
+            <button v-if="!data.TokenRevoked" class="warn" :disabled="busy" @click="confirmChange('revoke')">撤销 Token</button>
+          </dd>
+        </dl>
+        <p v-if="error && !operation" class="error" role="alert">{{ error }}</p>
+        <p v-if="data.TokenRevoked" class="muted">重新签发后，请下载新的 Token 文件并重新挂载。</p>
+        <p v-else class="muted">同卷共用一个 Token，请妥善保管。客户端通过 RPC 访问元数据，并在访问对象存储时自动更新 STS 临时凭证。可在<a href="#storage">对象存储</a>查看签发记录。</p>
+        <p v-if="!data.TLS" class="warn">当前请求通过 HTTP 到达 Console。Token 挂载要求 Console 使用 HTTPS，请核对访问地址和端口。</p>
+      </template>
+    </template>
     <table v-else class="connection-details">
       <thead>
         <tr>
@@ -32,12 +136,7 @@ const index = ref(0);
           <th>当前卷配置</th>
         </tr>
       </thead>
-      <tbody v-if="data.Token">
-        <tr><td>挂载地址</td><td>{{ data.ClientMetaURL }}</td></tr>
-        <tr><td>对象存储</td><td>{{ data.ClientStorage }}</td></tr>
-        <tr><td>卷 Token</td><td><button @click="downloadToken">下载 Token 文件</button></td></tr>
-      </tbody>
-      <tbody v-else>
+      <tbody>
         <tr
           v-for="[label, value] in [
             ['元数据地址（服务器）', data.MetaURL],
@@ -61,6 +160,7 @@ const index = ref(0);
                 name="guide-password"
                 aria-label="挂载密码"
                 :model-value="data.Password"
+                initially-hidden
                 readonly
               />
               <CopyButton label="复制密码" :text="data.Password" />
@@ -79,23 +179,43 @@ const index = ref(0);
       </tbody>
     </table>
   </section>
-  <section v-if="data.Targets?.length" class="panel">
-    <h2>挂载命令</h2>
-    <label class="guide-select">
-      执行位置
-      <select id="guide-target" v-model="index">
-        <option v-for="(t, i) in data.Targets" :key="t.Label" :value="i">
-          {{ t.Label }}
-        </option>
-      </select>
-    </label>
-    <section v-if="data.Targets[index]">
-      <p>{{ data.Targets[index].Help }}</p>
-      <section
-        class="guide-command"
-        v-for="c in data.Targets[index].Commands"
-        :key="c.Title"
-      >
+  <section v-if="data.Targets?.length && !data.TokenRevoked" class="panel guide">
+    <div class="bar">
+      <h2>挂载命令</h2>
+      <label class="guide-select">
+        执行位置
+        <select id="guide-target" v-model="index">
+          <option v-for="(t, i) in data.Targets" :key="t.Label" :value="i">
+            {{ t.Label }}
+          </option>
+        </select>
+      </label>
+    </div>
+    <section v-if="selected">
+      <p>{{ selected.Help }}</p>
+      <template v-if="!direct">
+        <p class="muted">挂载主机须信任 Console 的 HTTPS 证书，并能访问上方的对象存储地址。</p>
+        <div class="cli">
+          <div class="actions">
+            <button v-if="!binary" :disabled="checking" @click="checkBinary">
+              {{ checking ? "正在读取客户端信息…" : "查看配套 CLI" }}
+            </button>
+            <template v-else>
+              <strong>{{ binary.OS }} / {{ binary.Arch }}</strong>
+              <span>{{ binary.Version || "版本未知" }} · {{ bytes(binary.Size) }}</span>
+              <a v-if="compatibleOS" class="button" href="/api/client-binary" :download="binary.Filename">下载配套 CLI</a>
+            </template>
+          </div>
+          <p v-if="binaryError" class="error" role="alert">{{ binaryError }}</p>
+          <template v-if="binary && compatibleOS">
+            <p>请核对挂载主机的处理器架构。下载后执行 <code>{{ verification[selected.Label] }}</code>，确认 SHA-256 与下方一致。</p>
+            <div class="actions"><code>{{ binary.SHA256 }}</code><CopyButton label="复制校验值" :text="binary.SHA256" /></div>
+          </template>
+          <p v-if="binary && !compatibleOS" class="warn">服务器上的 CLI 与所选操作系统不匹配。</p>
+          <p class="muted">其他系统或架构请在目标平台使用与 Console 相同版本的项目源码执行 <code>make cli</code>。请将客户端安装到 PATH 中。</p>
+        </div>
+      </template>
+      <section class="guide-command" v-for="c in selected.Commands" :key="c.Title">
         <div class="bar">
           <h3>{{ c.Title }}</h3>
           <CopyButton label="复制命令" :text="c.Text" />
@@ -104,4 +224,47 @@ const index = ref(0);
       </section>
     </section>
   </section>
+  <Modal
+    v-if="operation"
+    :title="operation === 'revoke' ? '撤销 Token' : '重新签发 Token'"
+    @close="confirmChange('')"
+  >
+    <p>卷 <strong>{{ volume }}</strong> 的旧 Token 将立即失效，正在使用它的 RPC 挂载会中断。已签发的 STS 临时凭证在到期前仍然有效。</p>
+    <p v-if="operation === 'rotate'">请下载新 Token 文件，并在各客户端重新挂载。</p>
+    <p v-else>重新签发 Token 后才能再次使用 Token 挂载。</p>
+    <label v-if="data.ActiveRPC" class="confirm-volume">
+      当前有 {{ data.ActiveRPC }} 个活跃 RPC 挂载。请输入卷名 {{ volume }} 确认中断连接
+      <input v-model="confirmation" :disabled="busy" autocomplete="off" spellcheck="false" />
+    </label>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <div class="actions confirm">
+      <button :disabled="busy" @click="confirmChange('')">取消</button>
+      <button class="danger" :disabled="busy || (!!data.ActiveRPC && confirmation !== volume)" @click="submitToken(operation)">
+        {{ busy ? "正在处理…" : operation === "revoke" ? "确认撤销" : "确认重新签发" }}
+      </button>
+    </div>
+  </Modal>
 </template>
+
+<style scoped>
+.guide > .bar { margin-top: 0; }
+.guide .guide-select { display: flex; align-items: center; gap: .75rem; margin: 0; }
+.guide-select select { width: auto; }
+.mount-info { display: grid; grid-template-columns: max-content minmax(0, 1fr); margin: 0; }
+.mount-info > * { margin: 0; padding: .65rem .8rem; border-top: 1px solid var(--line); }
+.mount-info dt { display: flex; align-items: center; color: var(--muted); font-size: 14px; }
+.mount-info dd { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; overflow-wrap: anywhere; }
+.guide p { margin-top: .6rem; }
+.guide .muted, .cli { font-size: 14px; }
+.guide .muted a { color: var(--accent); }
+.guide-command pre { max-height: none; }
+.cli .actions { min-width: 0; }
+.cli { margin-top: .85rem; padding: 1rem; border-radius: 8px; background: var(--surface-muted); overflow-wrap: anywhere; }
+.confirm-volume { margin-top: 16px; }
+.confirm { margin-top: 1rem; justify-content: flex-end; }
+@media (max-width: 560px) {
+  .mount-info { display: block; }
+  .mount-info dt { padding: .7rem 0 .25rem; }
+  .mount-info dd { border-top: 0; padding: 0 0 .6rem; }
+}
+</style>

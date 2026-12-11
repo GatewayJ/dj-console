@@ -14,15 +14,16 @@ import (
 	"juicefs-console/internal/jfsclient"
 )
 
-func runMountWorkerLauncher(args []string) error {
-	flags := flag.NewFlagSet("mount-worker-launcher", flag.ContinueOnError)
+func runMetadataServer(args []string) error {
+	flags := flag.NewFlagSet("meta-server", flag.ContinueOnError)
 	path := flags.String("mount-state-dir", "", "private directory shared with the Console")
 	cli := flags.String("juicefs", "", "paired JuiceFS CLI path")
+	limit := flags.Int("max-open-conns", jfsclient.DefaultPoolLimit, "maximum PostgreSQL connections per metadata pool")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if *path == "" {
-		return fmt.Errorf("mount-worker-launcher requires -mount-state-dir")
+		return fmt.Errorf("meta-server requires -mount-state-dir")
 	}
 	dir, err := deployment.MountStateDir(*path, "")
 	if err != nil {
@@ -34,12 +35,12 @@ func runMountWorkerLauncher(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return jfsclient.ServeMountWorkerLauncher(ctx, dir, bin)
+	return jfsclient.ServeMetadataServer(ctx, dir, bin, *limit)
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "mount-worker-launcher" {
-		if err := runMountWorkerLauncher(os.Args[2:]); err != nil {
+	if len(os.Args) > 1 && (os.Args[1] == "meta-server" || os.Args[1] == "mount-worker-launcher") {
+		if err := runMetadataServer(os.Args[2:]); err != nil {
 			log.Fatal(err)
 		}
 		return

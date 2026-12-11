@@ -6,7 +6,7 @@ JUICEFS_CLI ?= $(if $(wildcard bin/juicefs),$(abspath bin/juicefs),juicefs)
 CONFIG ?= console.json
 OUTPUT ?= bin/juicefs-console
 TAGS = nowebdav,nosqlite,nogspt,nogateway,nocos,nobos,nohdfs,noibmcos,noobs,nooss,noqingstor,nosftp,noswift,noazure,nogs,noufile,nob2,nonfs,nodragonfly,nomysql,notikv,nobadger,noetcd,nocifs,nostorj,noqiniu,notos,noks3
-.PHONY: build frontend cli backend image test smoke smoke-ui smoke-rpc run
+.PHONY: build frontend cli backend image test smoke smoke-ui smoke-monitor smoke-rpc smoke-scale benchmark-rpc run
 frontend/node_modules/.installed: frontend/package.json frontend/package-lock.json
 	npm --prefix frontend ci --ignore-scripts --no-audit --no-fund
 	@touch $@
@@ -38,5 +38,14 @@ smoke: build
 smoke-ui: build
 	JUICEFS_BROWSER_SMOKE=1 JUICEFS_CLI="$(JUICEFS_CLI)" python3 tests/smoke.py
 
+smoke-monitor: build
+	JUICEFS_CLI="$(JUICEFS_CLI)" python3 -B tests/rpc_monitor.py
+
 smoke-rpc: build
 	JUICEFS_CLI="$(JUICEFS_CLI)" python3 tests/rpc_mount.py
+
+smoke-scale: build
+	GO="$(GO)" JUICEFS_CLI="$(JUICEFS_CLI)" python3 -B tests/rpc_scale.py
+
+benchmark-rpc: build
+	JUICEFS_CLI="$(JUICEFS_CLI)" python3 -B tests/rpc_benchmark.py

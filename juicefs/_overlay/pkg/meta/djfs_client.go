@@ -16,14 +16,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/vmihailenco/msgpack/v5"
 )
 
 type rpcMeta struct {
+	rpcRetries          atomic.Uint64
+	reads               *mountReadStream
 	resumed             bool
 	initialChroot       sync.Once // The native root survives a supervisor handoff.
 	conf                *Config
@@ -72,6 +74,10 @@ func newRPCMeta(_ string, addr string, conf *Config) (Meta, error) {
 		cancel()
 		return nil, err
 	}
+	if reply.ReadStream {
+		m.reads = newMountReadStream(reply.ReadStreams)
+		context.AfterFunc(ctx, m.reads.close)
+	}
 	m.resumed = reply.Resumed
 	conf.ReadOnly = conf.ReadOnly || reply.ReadOnly
 	m.id = reply.ID + "/"
@@ -89,6 +95,8 @@ func retrySessionReply(ctx context.Context, err error) bool {
 }
 
 type mountHandshake struct {
+	ReadStream        bool
+	ReadStreams       int
 	ID                string
 	ReadOnly, Resumed bool
 	Format            Format
@@ -163,6 +171,11 @@ func (m *rpcMeta) postOnce(ctx context.Context, path string, data []byte) (*http
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+m.token)
+	// Report cumulative client retries on the existing lease poll. Never
+	// add a metrics request or change which operations may be replayed.
+	if path == m.id+"NextEvent" {
+		req.Header.Set("X-Djfs-RPC-Retries", strconv.FormatUint(m.rpcRetries.Load(), 10))
+	}
 	res, err := m.client.Do(req)
 	if err != nil {
 		return nil, err
@@ -233,16 +246,12 @@ func (m *rpcMeta) request(ctx, identity context.Context, op string, arg any) (*h
 		}
 		who.Behavior, _ = c.Value(CtxKey("behavior")).(string)
 	}
-	var buf rpcBody
-	if err := msgpack.NewEncoder(&buf).EncodeMulti(who, arg); err != nil {
-		return nil, err
-	}
-	return m.post(ctx, m.id+op, buf.Bytes())
+	return m.postPayload(ctx, m.id+op, mountPayload{who: &who, arg: arg})
 }
 func (m *rpcMeta) call(ctx context.Context, op string, arg, out any) error {
 	var lostReply bool
 	decode := func(r io.Reader) error {
-		err := msgpack.NewDecoder(r).Decode(out)
+		err := decodeMountReply(r, out)
 		lostReply = transientMountError(err)
 		return err
 	}
@@ -252,13 +261,18 @@ func (m *rpcMeta) call(ctx context.Context, op string, arg, out any) error {
 		if replayableMountCall(op) {
 			// A truncated MessagePack response may have populated some fields.
 			reflect.ValueOf(out).Elem().SetZero()
+			m.rpcRetries.Add(1)
 			return m.readReply(ctx, op, arg, decode)
 		}
 	}
 	return err
 }
 func (m *rpcMeta) readReply(ctx context.Context, op string, arg any, read func(io.Reader) error) (err error) {
-	if m.ctx != nil {
+	// The server can finish closing a session before the Shutdown reply arrives.
+	// A concurrent event poll may then report 410. Still wait for the actual
+	// result of Shutdown, bounded by its own deadline.
+	followSession := m.ctx != nil && op != "Shutdown"
+	if followSession {
 		if cause := context.Cause(m.ctx); cause != nil {
 			return cause
 		}
@@ -278,18 +292,25 @@ func (m *rpcMeta) readReply(ctx context.Context, op string, arg any, read func(i
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if m.ctx != nil {
-		stop := context.AfterFunc(m.ctx, cancel)
-		defer stop()
-	}
 	if interrupt != nil {
+		// One waiter handles both FUSE interrupts and mount shutdown. Avoid
+		// adding and removing a callback on the shared session per lookup.
+		var done <-chan struct{}
+		if followSession {
+			done = m.ctx.Done()
+		}
 		go func() {
 			select {
 			case <-interrupt:
-				cancel()
+			case <-done:
 			case <-ctx.Done():
+				return
 			}
+			cancel()
 		}()
+	} else if followSession {
+		stop := context.AfterFunc(m.ctx, cancel)
+		defer stop()
 	}
 	res, err := m.request(ctx, identity, op, arg)
 	if err != nil {

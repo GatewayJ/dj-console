@@ -1,5 +1,6 @@
 <script setup>
 import { reactive, ref } from "vue";
+import { notify } from "./feedback.js";
 import SecretField from "./SecretField.vue";
 const props = defineProps({
   fields: Array,
@@ -13,6 +14,7 @@ const values = reactive(
     props.fields.map((f) => [f.name, f.value ?? f.options?.[0][0] ?? ""]),
   ),
 );
+const confirmation = props.fields.find(f => f.name === 'Confirm');
 const busy = ref(false),
   error = ref("");
 async function save() {
@@ -20,8 +22,10 @@ async function save() {
   busy.value = true;
   try {
     await props.submit({ ...values });
+    notify(props.submitLabel === "提交任务" ? "任务已提交" : "操作成功");
     emit("close");
   } catch (err) {
+    notify("操作失败，请检查表单提示。", true);
     error.value = err.message;
   } finally {
     busy.value = false;
@@ -30,7 +34,7 @@ async function save() {
 </script>
 <template>
   <form class="form" @submit.prevent="save">
-    <p v-if="help" class="muted">{{ help }}</p>
+    <p v-if="help" :class="confirmation ? 'warn' : 'muted'">{{ help }}</p>
     <template v-for="field in fields" :key="field.name">
       <SecretField
         v-if="field.type === 'password'"
@@ -77,7 +81,8 @@ async function save() {
     </template>
     <div class="error" role="alert">{{ error }}</div>
     <div class="actions">
-      <button class="primary" type="submit" :disabled="busy">
+      <button :class="confirmation ? 'danger' : 'primary'" type="submit"
+        :disabled="busy || (confirmation?.placeholder && values.Confirm !== confirmation.placeholder)">
         {{ submitLabel }}
       </button>
       <button type="button" @click="emit('close')">取消</button>

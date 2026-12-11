@@ -1,4 +1,5 @@
 <script setup>
+import Skeleton from "../components/Skeleton.vue";
 import { ref, watch } from "vue";
 import { api, volumeURL } from "../api.js";
 import { useResource } from "../useResource.js";
@@ -73,7 +74,7 @@ const { data, error, pending, refresh } = useResource(
     }
     if (tab === "browse")
       return read("/browse?" + new URLSearchParams({ path, offset }));
-    if (tab === "connection") return read(direct ? "/mount-guide?mode=direct" : "/mount-guide");
+    if (tab === "connection") return read(direct ? "/mount-guide?mode=direct" : "/mount-guide?mode=token");
     if (tab === "history") {
       const [points, performance] = await Promise.all([
         read("/history"),
@@ -100,13 +101,15 @@ function action(...args) {
 <template>
   <div id="view" :aria-busy="pending || undefined">
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <p v-else-if="pending">正在读取…</p>
+    <Skeleton v-else-if="pending" />
     <p v-if="data?.featureError" class="error" role="alert">
       {{ data.featureError }}
     </p>
     <template v-if="data">
       <StatusPanel v-if="tab === 'status'" :data="data" @action="action" />
       <SessionsPanel
+        :key="name"
+        @refresh="refresh"
         v-else-if="tab === 'sessions'"
         :data="data"
         :volume="name"
@@ -143,10 +146,12 @@ function action(...args) {
         v-else-if="tab === 'connection'"
         :data="data"
         :direct="directGuide"
+        :volume="name"
+        @refresh="refresh"
         @toggle-mode="directGuide = !directGuide"
         @edit="emit('edit')"
       />
-      <HistoryPanel v-else-if="tab === 'history'" :data="data" />
+      <HistoryPanel v-else-if="tab === 'history'" :volume="name" :data="data" />
       <MaintenancePanel
         v-else-if="tab === 'maintenance'"
         :data="data"

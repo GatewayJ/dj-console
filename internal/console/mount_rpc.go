@@ -29,29 +29,49 @@ import (
 )
 
 type mountSession struct {
-	setting    jfsclient.Setting
-	token      [32]byte
-	storage    deployment.MountStorage
-	access     storageiam.Access
-	proxy      *httputil.ReverseProxy
-	stateMu    sync.Mutex
-	lastUsed   time.Time
-	inFlight   int
-	closed     bool
-	process    context.Context
-	handoff    atomic.Uint64
-	configHash [32]byte
-	stop       context.CancelFunc
-	probe      func(context.Context) error
+	metrics      sessionMetrics
+	shared       bool
+	streamCancel [maxReadStreams]context.CancelFunc
+	setting      jfsclient.Setting
+	token        [32]byte
+	storage      deployment.MountStorage
+	access       storageiam.Access
+	proxy        *httputil.ReverseProxy
+	stateMu      sync.Mutex
+	lastUsed     time.Time
+	inFlight     int
+	closed       bool
+	process      context.Context
+	handoff      atomic.Uint64
+	configHash   [32]byte
+	stop         context.CancelFunc
+	probe        func(context.Context) error
 }
 
+// ReverseProxy uses a 32 KiB buffer even for a single attribute reply. Share
+// idle buffers across mounts, keeping the standard copy size for long streams.
+type mountCopyBuffer [32 << 10]byte
+type mountBufferPool struct{ buffers sync.Pool }
+
+var mountBuffers = mountBufferPool{buffers: sync.Pool{New: func() any { return new(mountCopyBuffer) }}}
+
+func (p *mountBufferPool) Get() []byte  { return p.buffers.Get().(*mountCopyBuffer)[:] }
+func (p *mountBufferPool) Put(b []byte) { p.buffers.Put((*mountCopyBuffer)(b)) }
+
 func (s *server) mountToken(p filesystem.Profile, uuid string) (string, error) {
+	state := s.records.MountTokens[mountTokenBinding(p, uuid)]
+	if state.Revoked {
+		return "", errMountTokenRevoked
+	}
 	key, err := os.ReadFile(s.stateConfig.KeyFile)
 	if err != nil || len(key) != 32 {
 		return "", errors.New("无法读取卷 Token 签发密钥")
 	}
 	mac := hmac.New(sha256.New, key)
 	fmt.Fprintf(mac, "dj-console/mount/v1\x00%s\x00%s\x00%s", p.Name, profileSchemaEndpoint(p), uuid)
+	if state.Generation != "" {
+		fmt.Fprintf(mac, "\x00generation\x00%s", state.Generation)
+	}
 	return uuid + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
@@ -73,6 +93,10 @@ func (s *server) authenticateMount(w http.ResponseWriter, name, token string) (f
 		return p, "", false
 	}
 	expected, err := s.mountToken(p, uuid)
+	if errors.Is(err, errMountTokenRevoked) {
+		rejectMountToken(w)
+		return p, "", false
+	}
 	if err != nil {
 		http.Error(w, "volume token signing key unavailable", http.StatusServiceUnavailable)
 		return p, "", false
@@ -158,6 +182,15 @@ func (s *server) mountHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer m.release()
 	op := r.PathValue("op")
+	if op == "NextEvent" {
+		// Client-reported counters are informational and never affect admission.
+		m.stateMu.Lock()
+		m.metrics.lastPoll = time.Now().UTC()
+		if retries, err := strconv.ParseUint(r.Header.Get("X-Djfs-RPC-Retries"), 10, 64); err == nil {
+			m.metrics.rpcRetries = &retries
+		}
+		m.stateMu.Unlock()
+	}
 	if op == "recover" || op == "sts" {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		err := m.probe(ctx)
@@ -176,8 +209,12 @@ func (s *server) mountHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if strings.HasPrefix(op, "worker-") || op == "volume-format" {
+	if strings.HasPrefix(op, "worker-") || op == "volume-format" || op == "workers" || op == "settings" || op == "snapshot" {
 		http.NotFound(w, r)
+		return
+	}
+	if op == "read-stream" {
+		m.proxyReadStream(w, r)
 		return
 	}
 	if op == "sts" {
@@ -202,6 +239,7 @@ func (s *server) mountHTTP(w http.ResponseWriter, r *http.Request) {
 			sts.Region = m.storage.Region
 		}
 		cred, err := storageiam.MountCredentials(ctx, endpoint.Endpoint, endpoint.Account(), sts, bucket, m.setting.Name, m.access)
+		s.observeSTS(m, bucket, cred.Expires)
 		if err != nil {
 			http.Error(w, "S3 STS could not issue volume credentials", 502)
 			return
@@ -280,7 +318,11 @@ func (s *server) openMount(w http.ResponseWriter, r *http.Request, p filesystem.
 		s.resumeMount(ctx, w, p, uuid, token, sid, configHash, hello.ResumeKey, hello.Info)
 		return
 	}
-	f, err := s.mountSetting(ctx, p)
+	f, err := s.runtime.Metadata.Setting(ctx, p)
+	if err != nil && !errors.Is(err, jfsclient.ErrVolumeIdentity) {
+		http.Error(w, "metadata server unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil || f.UUID != uuid {
 		http.Error(w, "volume identity unavailable", 409)
 		return
@@ -295,8 +337,8 @@ func (s *server) openMount(w http.ResponseWriter, r *http.Request, p filesystem.
 		http.Error(w, "Console is shutting down", 503)
 		return
 	}
-	record := mountRecord{Setting: f, Storage: binding, ConfigHash: configHash, Token: sha256.Sum256([]byte(token)), Access: access, ProfileHash: s.mountProfileHash(p), WorkerKey: rand.Text()}
-	worker, err := s.runtime.StartMountWorker(ctx, s.ctx, s.mountFiles.socket(id), record.WorkerKey, p, f, binding.ClientBucket, hello.Config, hello.Info)
+	record := mountRecord{Shared: true, Setting: f, Storage: binding, ConfigHash: configHash, Token: sha256.Sum256([]byte(token)), Access: access, ProfileHash: s.mountProfileHash(p), WorkerKey: rand.Text()}
+	worker, err := s.runtime.StartMountWorker(ctx, s.ctx, record.WorkerKey, p, f, binding.ClientBucket, hello.Config, hello.Info)
 	if err != nil {
 		s.mounts.workers.Done()
 		http.Error(w, "cannot open volume with paired JuiceFS worker", 502)
@@ -316,17 +358,18 @@ func (s *server) openMount(w http.ResponseWriter, r *http.Request, p filesystem.
 		return
 	}
 	s.watchMount(id, m, worker)
-	respond(w, 200, map[string]any{"ID": id, "Format": worker.Format, "ReadOnly": m.access == storageiam.ReadOnly})
+	respond(w, 200, map[string]any{"ID": id, "Format": worker.Format, "ReadOnly": m.access == storageiam.ReadOnly, "ReadStream": m.shared, "ReadStreams": maxReadStreams})
 }
 
 func (s *server) newMountSession(id string, worker *jfsclient.MountWorker, r mountRecord) *mountSession {
 	m := &mountSession{
-		setting: r.Setting, storage: r.Storage, configHash: r.ConfigHash, token: r.Token,
+		metrics: sessionMetrics{ref: jfsclient.MetadataSessionRef(r.WorkerKey)},
+		shared:  r.Shared, setting: r.Setting, storage: r.Storage, configHash: r.ConfigHash, token: r.Token,
 		access: r.Access, process: worker.Context, probe: worker.Probe, lastUsed: time.Now(),
 		stop: func() { s.mountFiles.remove(id); worker.Stop() },
 	}
 	m.handoff.Store(worker.Handoff)
-	m.proxy = &httputil.ReverseProxy{Transport: worker.Transport, ModifyResponse: func(res *http.Response) error {
+	m.proxy = &httputil.ReverseProxy{Transport: worker.Transport, BufferPool: &mountBuffers, ModifyResponse: func(res *http.Response) error {
 		if res.Request.URL.Path == "/FlushSession" && res.StatusCode == 200 {
 			sid, _ := strconv.ParseUint(res.Header.Get("X-Djfs-Handoff"), 10, 64)
 			m.handoff.Store(sid)
@@ -430,5 +473,5 @@ func (s *server) resumeMount(ctx context.Context, w http.ResponseWriter, p files
 		http.Error(w, "mount format unavailable", 502)
 		return
 	}
-	respond(w, 200, map[string]any{"ID": id, "Resumed": true, "Format": format, "ReadOnly": found.access == storageiam.ReadOnly})
+	respond(w, 200, map[string]any{"ID": id, "Resumed": true, "Format": format, "ReadOnly": found.access == storageiam.ReadOnly, "ReadStream": found.shared, "ReadStreams": maxReadStreams})
 }

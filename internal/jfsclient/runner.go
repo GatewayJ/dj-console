@@ -21,11 +21,11 @@ import (
 )
 
 type Runner struct {
-	MountWorkerLauncher func(context.Context, []byte) error
-	CLI                 string
-	self                string
-	cacheDir            string
-	slots               chan struct{}
+	Metadata *MetadataClient
+	CLI      string
+	self     string
+	cacheDir string
+	slots    chan struct{}
 }
 
 func NewRunner(cli, self, cacheDir string) *Runner {

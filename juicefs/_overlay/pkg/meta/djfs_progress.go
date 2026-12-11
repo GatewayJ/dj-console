@@ -61,6 +61,9 @@ func streamProgress(ctx Context, out http.ResponseWriter, snapshot func() progre
 		defer func() { close(done); <-stopped }()
 		result = run()
 	}()
+	if response, ok := out.(*observedReply); ok && result.rpcFailed() {
+		response.failed = true
+	}
 	frame := snapshot()
 	frame.Final = true
 	if encoder.Encode(frame) == nil {

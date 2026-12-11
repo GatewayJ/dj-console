@@ -1,5 +1,7 @@
 <script setup>
+import Skeleton from "../components/Skeleton.vue";
 import { computed, ref, watch } from "vue";
+import { notify } from "../components/feedback.js";
 import { api, volumeURL } from "../api.js";
 import { useResource } from "../useResource.js";
 import SecretField from "../components/SecretField.vue";
@@ -31,6 +33,7 @@ const writable = ref(true),
 
 const error = ref(""),
   busy = ref(false),
+  advanced = ref(false),
   previewPassword = ref(""),
   input = ref(null);
 watch(defaults.data, (d) => {
@@ -53,11 +56,11 @@ function preview(volume) {
   return cached.request;
 }
 watch(
-  [name, independent],
-  ([requested, previewEnabled], _, cleanup) => {
+  [name, independent, advanced],
+  ([requested, previewEnabled, expanded], _, cleanup) => {
     previewPassword.value = "";
     error.value = "";
-    if (!previewEnabled || !requested || !input.value?.validity.valid) return;
+    if (!expanded || !previewEnabled || !requested || !input.value?.validity.valid) return;
     let active = true;
     const timer = setTimeout(async () => {
       try {
@@ -91,7 +94,10 @@ async function submit() {
       );
     }
     if (independent.value) {
-      form.PasswordTicket = (await preview(form.Name)).Ticket;
+      // Only a previewed password needs a ticket. Otherwise the server
+      // generates the password as part of volume creation.
+      if (advanced.value || cached?.name === form.Name)
+        form.PasswordTicket = (await preview(form.Name)).Ticket;
       form.MountAccess = writable.value ? "read-write" : "read-only";
       form.DirectoryQuota = directoryQuota.value;
     } else if (!isNew) Object.assign(form, { MetaURL: meta.value, Password: password.value });
@@ -110,6 +116,7 @@ async function submit() {
     }
     emit("saved", form.Name, edit ? "connection" : isNew ? "jobs" : "status");
   } catch (err) {
+    notify("连接操作失败，请检查表单提示。", true);
     error.value = err.message;
   } finally {
     busy.value = false;
@@ -120,16 +127,16 @@ const d = defaults.data,
 </script>
 <template>
   <p v-if="loadError" class="error">{{ loadError }}</p>
-  <p v-else-if="!d">正在读取…</p>
+  <Skeleton v-else-if="!d" />
   <p v-else-if="isNew && !d.CanCreate" class="error">创建文件系统需要配置 PostgreSQL 和对象存储。</p>
   <form v-else class="form" @submit.prevent="submit">
     <p class="muted">
       {{
         isNew
-          ? "Console 为本卷创建 PostgreSQL schema 和对象存储桶。"
+          ? "Console 创建独立的 PostgreSQL schema 和存储桶。创建完成后，可在「连接指南」下载卷 Token。"
           : edit
             ? "填写要保存的连接信息。"
-            : "卷名必须与元数据中的名称一致。"
+            : "卷名须与 JuiceFS 中的名称一致。Console 从卷配置读取存储桶地址，并在「连接指南」显示 Token 挂载条件。"
       }}
     </p>
     <template v-if="!edit">
@@ -156,7 +163,7 @@ const d = defaults.data,
         />
       </label>
     </template>
-    <template v-if="isNew">
+    <div v-if="isNew" class="format-fields">
       <label>卷容量上限（GiB）
         <input name="Capacity" type="number" min="0" max="4294967296" step="1" v-model.number="formatOptions.Capacity" placeholder="0 表示无限制" />
       </label>
@@ -182,31 +189,43 @@ const d = defaults.data,
         </select>
       </label>
       <label><input type="checkbox" name="EnableACL" v-model="formatOptions.EnableACL" /> 启用 POSIX ACL（启用后无法关闭）</label>
-    </template>
-    <label v-if="isNew">
-      挂载账号模式
-      <select name="AccountMode" v-model="accountMode" :disabled="busy">
-        <option v-for="mode in d.AccountModes" :key="mode" :value="mode">
-          {{ mode === "shared" ? "主账号" : "独立账号" }}
-        </option>
-      </select>
-    </label>
-    <p v-if="isNew && !independent" class="muted">挂载时使用部署配置中的 PostgreSQL 主账号及其已有权限。</p>
-    <fieldset v-if="independent" class="mount-permissions">
-      <legend>挂载账号权限</legend>
-      <label><input type="checkbox" name="WriteFiles" v-model="writable" /> 写入文件</label>
-      <label><input type="checkbox" name="DirectoryQuota" v-model="directoryQuota" /> 管理目录配额</label>
-      <p class="muted">挂载账号可以读取文件。整卷容量和 inode 上限由管理员设置。</p>
+    </div>
+    <fieldset v-if="isNew" class="mount-permissions">
+      <legend>卷 Token 访问权限</legend>
+      <template v-if="independent">
+        <label><input type="checkbox" name="WriteFiles" v-model="writable" /> 写入文件</label>
+        <p class="muted">{{ writable ? "允许读写文件" : "仅允许读取文件" }}，同样适用于本卷的独立数据库账号。</p>
+      </template>
+      <p v-else>卷 Token 允许读写文件。数据库主账号的权限由 PostgreSQL 管理。</p>
+      <p class="muted">客户端通过 RPC 访问元数据，使用 Token 自动更新 S3 临时凭证。</p>
     </fieldset>
-    <SecretField
-      v-if="independent"
-      label="独立挂载密码（META_PASSWORD）"
-      name="MountPassword"
-      v-model="previewPassword"
-      readonly
-      placeholder="填写卷名后自动生成"
-    />
-    <template v-else-if="!isNew">
+    <details v-if="isNew" class="db-options" @toggle="advanced = $event.target.open">
+      <summary>高级设置 · 数据库账号和直连权限</summary>
+      <div class="form">
+        <label>
+          元数据库账号模式
+          <select name="AccountMode" v-model="accountMode" :disabled="busy">
+            <option v-for="mode in d.AccountModes" :key="mode" :value="mode">
+              {{ mode === "shared" ? "主账号" : "独立账号" }}
+            </option>
+          </select>
+        </label>
+        <template v-if="independent">
+          <label><input type="checkbox" name="DirectoryQuota" v-model="directoryQuota" /> 管理目录配额（仅限数据库直连）</label>
+          <SecretField
+            label="独立数据库账号密码（META_PASSWORD）"
+            name="MountPassword"
+            v-model="previewPassword"
+            initially-hidden
+            readonly
+            placeholder="填写卷名后自动生成"
+          />
+        </template>
+        <p v-else class="muted">服务端和数据库直连客户端使用部署配置中的 PostgreSQL 主账号。</p>
+        <p class="muted">Token 挂载无需提供数据库密码。整卷容量和 inode 上限由管理员设置。</p>
+      </div>
+    </details>
+    <template v-else>
       <SecretField
         label="META-URL"
         name="MetaURL"
@@ -214,9 +233,9 @@ const d = defaults.data,
         required
         placeholder="postgres://user@host:5432/database?sslmode=require"
       />
-      <SecretField label="数据库密码" name="Password" v-model="password" />
+      <SecretField label="数据库密码" name="Password" v-model="password" initially-hidden />
     </template>
-    <label v-if="d.Endpoints?.length">
+    <label v-if="isNew && d.Endpoints?.length">
       对象存储
       <select name="Endpoint" v-model="endpoint">
         <option v-for="e in d.Endpoints" :key="e.Endpoint" :value="e.Endpoint">
@@ -238,6 +257,7 @@ const d = defaults.data,
       <SecretField
         name="SecretKey"
         label="S3 Secret Key"
+        initially-hidden
         v-model="sk"
         required
       />
@@ -253,8 +273,12 @@ const d = defaults.data,
 </template>
 
 <style scoped>
-.mount-permissions { margin: 0; border: 1px solid var(--border, #cbd9d5); border-radius: 6px; padding: .75rem 1rem; }
+.mount-permissions { margin: 0; border: 1px solid var(--line); border-radius: 6px; padding: .75rem 1rem; }
 .mount-permissions label { display: flex; align-items: center; gap: .5rem; margin: .35rem 0; }
 .mount-permissions input { width: auto; min-height: 0; }
 .mount-permissions p { margin: .5rem 0 0; }
+.db-options { min-width: 0; }
+.db-options summary { color: var(--accent); font-weight: 600; }
+.db-options .form { padding: 12px 0 0; }
+.db-options p, .mount-permissions p { font-size: 14px; }
 </style>

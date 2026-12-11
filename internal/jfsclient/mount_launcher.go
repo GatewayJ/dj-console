@@ -13,10 +13,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strings"
+	"strconv"
+	"sync"
 	"syscall"
 	"time"
+
+	"juicefs-console/internal/filesystem"
 )
+
+var ErrVolumeIdentity = errors.New("invalid metadata volume identity")
 
 var mountID = regexp.MustCompile(`^[A-Z2-7]{26}$`)
 
@@ -39,96 +44,153 @@ func ResolveCLI(requested string) (string, error) {
 	return filepath.Abs(bin)
 }
 
-func NewSocketMountWorkerLauncher(dir string) func(context.Context, []byte) error {
-	socket := filepath.Join(dir, "launcher.sock")
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}
-	return func(ctx context.Context, bootstrap []byte) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://launcher/workers", bytes.NewReader(bootstrap))
-		if err != nil {
-			return err
-		}
-		res, err := transport.RoundTrip(req)
-		if err != nil {
-			return fmt.Errorf("mount worker launcher unavailable: %w", err)
-		}
-		defer res.Body.Close()
-		if res.StatusCode != http.StatusCreated {
-			return fmt.Errorf("mount worker launcher returned HTTP %d", res.StatusCode)
-		}
-		return nil
+const DefaultPoolLimit = 32
+
+type MetadataClient struct {
+	Socket    string
+	transport *http.Transport
+}
+
+// With automatic startup, only a failed local dial can start a server. Never
+// resubmit a request whose body may already have reached an existing session.
+func NewMetadataClient(dir, cli string, limit int, external bool) *MetadataClient {
+	m := &MetadataClient{Socket: filepath.Join(dir, "metadata.sock")}
+	var startup sync.Mutex
+	dial := func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", m.Socket)
 	}
+	m.transport = &http.Transport{
+		IdleConnTimeout:     60 * time.Second,
+		MaxIdleConnsPerHost: 128,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			conn, err := dial(ctx)
+			if err == nil || external || (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED)) {
+				return conn, err
+			}
+			startup.Lock()
+			defer startup.Unlock()
+			if conn, err = dial(ctx); err == nil || ctx.Err() != nil {
+				return conn, err
+			}
+			cmd, err := startMetadataServer(dir, cli, limit, true)
+			if err != nil {
+				return nil, err
+			}
+			go func() { _ = cmd.Wait() }()
+			return dial(ctx)
+		},
+	}
+	return m
 }
 
-func launcherHandler(dir string, launch func(context.Context, []byte) error) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /workers", func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
-		var init workerInit
-		if err != nil || json.Unmarshal(body, &init) != nil || init.WorkerKey == "" {
-			http.Error(w, "invalid worker bootstrap", http.StatusBadRequest)
-			return
-		}
-		base := filepath.Base(init.Socket)
-		id, ok := strings.CutPrefix(base, "m-")
-		if !ok || !ValidMountID(id) || init.Socket != filepath.Join(dir, base) {
-			http.Error(w, "invalid worker socket", http.StatusBadRequest)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		if err := launch(ctx, body); err != nil {
-			http.Error(w, "could not start worker", http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
-	})
-	return mux
-}
+func (m *MetadataClient) Close() { m.transport.CloseIdleConnections() }
 
-// The listener and its children run in a separate service or container so that
-// replacing the Console container preserves the native PostgreSQL sessions.
-func ServeMountWorkerLauncher(ctx context.Context, dir, cli string) error {
-	lock, err := os.OpenFile(filepath.Join(dir, "launcher.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+func (m *MetadataClient) request(ctx context.Context, endpoint string, init workerInit, result *Setting) error {
+	body, err := json.Marshal(init)
 	if err != nil {
 		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://metadata/"+endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	res, err := m.transport.RoundTrip(req)
+	if err != nil {
+		return fmt.Errorf("metadata server unavailable: %w", err)
+	}
+	defer res.Body.Close()
+	if result == nil && res.StatusCode == http.StatusCreated {
+		return nil
+	}
+	if result != nil && res.StatusCode == http.StatusOK {
+		return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(result)
+	}
+	if res.StatusCode == http.StatusConflict && result != nil {
+		return ErrVolumeIdentity
+	}
+	return fmt.Errorf("metadata server returned HTTP %d", res.StatusCode)
+}
+
+func (m *MetadataClient) Setting(ctx context.Context, p filesystem.Profile) (Setting, error) {
+	var f Setting
+	init, err := mountDatabase(p)
+	if err != nil {
+		return f, err
+	}
+	if err := m.request(ctx, "settings", init, &f); err != nil {
+		return f, err
+	}
+	if f.Name != p.Name || f.UUID == "" {
+		return f, ErrVolumeIdentity
+	}
+	return f, nil
+}
+
+// The child inherits the socket and the lock on fd 3 and 4. Its argv and
+// environment are independent of the volumes served over the private socket.
+func startMetadataServer(dir, cli string, limit int, auto bool) (*exec.Cmd, error) {
+	if limit <= 0 {
+		return nil, errors.New("max-open-conns must be positive")
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, "metadata.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
 	}
 	defer lock.Close()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("cannot lock mount worker launcher directory: %w", err)
+		return nil, fmt.Errorf("cannot lock metadata server directory: %w", err)
 	}
-	socket := filepath.Join(dir, "launcher.sock")
-	if fi, err := os.Lstat(socket); err == nil && fi.Mode()&os.ModeSocket == 0 {
-		return errors.New("launcher socket path is occupied")
-	} else if err == nil {
+	socket := filepath.Join(dir, "metadata.sock")
+	if fi, err := os.Lstat(socket); err == nil {
+		if fi.Mode()&os.ModeSocket == 0 {
+			return nil, errors.New("metadata socket path is occupied")
+		}
 		if err := os.Remove(socket); err != nil {
-			return err
+			return nil, err
 		}
 	} else if !os.IsNotExist(err) {
-		return err
+		return nil, err
 	}
-	l, err := net.Listen("unix", socket)
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	defer listener.Close()
+	if err := os.Chmod(socket, 0600); err != nil {
+		return nil, err
+	}
+	file, err := listener.File()
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	cmd := exec.Command(cli, "djfs-meta-server", "-max-open-conns", strconv.Itoa(limit))
+	cmd.ExtraFiles = []*os.File{file, lock}
+	cmd.Env = childEnv(filesystem.Profile{})
+	for _, key := range []string{"DJFS_READ_LISTEN", "DJFS_READ_TLS_CERT", "DJFS_READ_TLS_KEY"} {
+		if value := os.Getenv(key); value != "" {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
+	if auto {
+		cmd.Args = append(cmd.Args, "-auto")
+		detachMountProcess(cmd)
+	} else {
+		cmd.Stderr = os.Stderr
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	listener.SetUnlinkOnClose(false)
+	return cmd, nil
+}
+
+func ServeMetadataServer(ctx context.Context, dir, cli string, limit int) error {
+	cmd, err := startMetadataServer(dir, cli, limit, false)
 	if err != nil {
 		return err
 	}
-	defer l.Close()
-	if err := os.Chmod(socket, 0600); err != nil {
-		return err
-	}
-	server := &http.Server{
-		Handler: launcherHandler(dir, func(ctx context.Context, body []byte) error {
-			return LaunchMountWorker(ctx, cli, body)
-		}),
-		ReadTimeout: 10 * time.Second,
-		IdleTimeout: 30 * time.Second,
-		BaseContext: func(net.Listener) context.Context { return ctx },
-	}
-	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = cmd.Process.Signal(syscall.SIGTERM) })
 	defer stop()
-	err = server.Serve(l)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
+	return cmd.Wait()
 }

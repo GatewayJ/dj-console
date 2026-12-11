@@ -23,12 +23,14 @@ import (
 )
 
 type server struct {
-	mounts         mountRegistry
-	mountFiles     *mountRecords
-	configGate     sync.RWMutex
-	configPath     string
-	activeRevision string
-	trustedConfig  deployment.Config
+	startedAt        time.Time
+	externalMetadata bool
+	mounts           mountRegistry
+	mountFiles       *mountRecords
+	configGate       sync.RWMutex
+	configPath       string
+	activeRevision   string
+	trustedConfig    deployment.Config
 
 	createDefaults  deployment.Defaults
 	store           *statestore.Store
@@ -60,9 +62,14 @@ func Serve() error {
 	cert := flag.String("tls-cert", "", "TLS certificate")
 	key := flag.String("tls-key", "", "TLS private key")
 	mountDir := flag.String("mount-state-dir", "", "private directory for reconnecting live mount workers after a Console restart")
-	externalWorkers := flag.Bool("external-mount-workers", false, "launch mount workers through the external supervisor in mount-state-dir")
+	external := flag.Bool("external-meta-server", false, "use a separately supervised metadata server in mount-state-dir")
+	flag.BoolVar(external, "external-mount-workers", false, "alias for -external-meta-server")
+	limit := flag.Int("max-open-conns", jfsclient.DefaultPoolLimit, "maximum PostgreSQL connections per automatic metadata pool")
 	prom := flag.String("prometheus", "", "Prometheus base URL for JuiceFS client metrics")
 	flag.Parse()
+	if *limit <= 0 {
+		return errors.New("max-open-conns must be positive")
+	}
 	if *prom != "" {
 		u, e := url.Parse(*prom)
 		if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || (u.Scheme != "http" && u.Scheme != "https") {
@@ -94,7 +101,7 @@ func Serve() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s := server{dir: base, runtime: jfsclient.NewRunner(bin, self, filepath.Join(base, "sdk-cache")), prometheus: *prom, ctx: ctx, transfers: make(chan struct{}, 4)}
+	s := server{startedAt: time.Now().UTC(), externalMetadata: *external, dir: base, runtime: jfsclient.NewRunner(bin, self, filepath.Join(base, "sdk-cache")), prometheus: *prom, ctx: ctx, transfers: make(chan struct{}, 4)}
 	if err = s.configure(*config); err != nil {
 		return err
 	}
@@ -121,9 +128,8 @@ func Serve() error {
 		return err
 	}
 	defer func() { stop(); s.mounts.wait(); s.mountFiles.close() }()
-	if *externalWorkers {
-		s.runtime.MountWorkerLauncher = jfsclient.NewSocketMountWorkerLauncher(dir)
-	}
+	s.runtime.Metadata = jfsclient.NewMetadataClient(dir, bin, *limit, *external)
+	defer s.runtime.Metadata.Close()
 	if err := s.restoreMounts(ctx); err != nil {
 		return err
 	}

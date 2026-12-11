@@ -71,6 +71,22 @@ func (c STSConfig) resolve(ctx context.Context, storage string) (STSConfig, erro
 	return c, nil
 }
 
+// Describe resolves only the issuer address and signing region. It never contacts
+// the provider or returns the role ARN.
+func (c STSConfig) Describe(storage string) (mode, endpoint, region string, err error) {
+	mode = "storage"
+	if c.Endpoint != "" {
+		mode = "custom"
+	} else if u, e := url.Parse(storage); e == nil && s3utils.IsAmazonEndpoint(*u) {
+		mode = "aws"
+	}
+	resolved, err := c.resolve(context.Background(), storage)
+	if err != nil {
+		return mode, "", resolved.Region, err
+	}
+	return mode, resolved.Endpoint, resolved.Region, nil
+}
+
 func MountCredentials(ctx context.Context, endpoint string, issuer Account, config STSConfig, bucket, volume string, access Access) (MountSTS, error) {
 	partition := "aws"
 	if parts := strings.SplitN(config.RoleARN, ":", 3); len(parts) == 3 && parts[0] == "arn" && strings.HasPrefix(parts[1], "aws-") {

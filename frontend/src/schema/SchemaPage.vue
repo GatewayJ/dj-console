@@ -1,4 +1,5 @@
 <script setup>
+import Skeleton from "../components/Skeleton.vue";
 import { computed, ref } from "vue";
 import TablePreview from "./TablePreview.vue";
 import SchemaDiagram from "./SchemaDiagram.vue";
@@ -62,7 +63,7 @@ const relations = computed(() =>
 <template>
   <div class="head"><h1>元数据 ER 图</h1></div>
   <p v-if="error" class="error">{{ error }}</p>
-  <p v-else-if="!data">正在读取…</p>
+  <Skeleton v-else-if="!data" />
   <div v-else id="global-view">
     <p class="schema-intro">
       PostgreSQL · 1 张 Console 管理表 · {{ data.model.tables.length }} 张

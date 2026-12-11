@@ -1,4 +1,5 @@
 <script setup>
+import Skeleton from "../components/Skeleton.vue";
 import { computed, ref, nextTick } from "vue";
 import Modal from "../components/Modal.vue";
 import { api } from "../api.js";
@@ -60,7 +61,7 @@ async function close() {
       </div>
       <p v-if="!catalog && !volume">当前没有可预览的 PostgreSQL 文件系统。</p>
       <p v-else-if="error" class="error" role="alert">{{ error }}</p>
-      <p v-else-if="pending">正在读取表数据…</p>
+      <Skeleton v-else-if="pending" />
       <template v-else-if="data">
         <p class="muted">数据库 {{ data.Database }} · 表 <code>{{ data.Schema }}.{{ data.Table }}</code></p>
         <div v-if="data.Rows.length" class="table-scroll preview-grid" tabindex="0" aria-label="表格数据">

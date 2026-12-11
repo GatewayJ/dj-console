@@ -17,15 +17,26 @@ from rpc_mount import CLI, ROOT, docker_client, launch, listening, mount_client,
 
 
 class ConsoleProcess:
-    def __init__(self, root, cleanup, port, env):
+    def __init__(self, root, cleanup, port, env, *, binaries=None):
         self.root, self.cleanup, self.port, self.env = root, cleanup, port, env
+        self.cli = binaries / "juicefs" if binaries else CLI
+        self.console = (binaries or ROOT / "bin") / "juicefs-console"
         self.process = None
+        self.metadata = None
+        limit = os.getenv("DJFS_TEST_POOL_LIMIT")
+        if limit:
+            self.metadata, log = launch(root, cleanup, [
+                self.console, "meta-server", "-juicefs", self.cli,
+                "-mount-state-dir", root / "sessions", "-max-open-conns", limit,
+            ], env, "metadata")
+            wait_for(lambda: (root / "sessions/metadata.sock").is_socket(), self.metadata, log)
 
     def start(self):
         self.process, log = launch(self.root, self.cleanup, [
-            ROOT / "bin/juicefs-console", "-juicefs", CLI, "-config", self.root / "config.json",
+            self.console, "-juicefs", self.cli, "-config", self.root / "config.json",
             "-listen", f"127.0.0.1:{self.port}", "-tls-cert", self.root / "cert.pem",
             "-tls-key", self.root / "tls.key", "-mount-state-dir", self.root / "sessions",
+            *(["-external-meta-server"] if self.metadata else []),
         ], self.env, "console")
         wait_for(lambda: listening(self.port), self.process, log)
         return self.process.pid
@@ -36,7 +47,7 @@ class ConsoleProcess:
 
 
 class ContainerConsole:
-    def __init__(self, root, cleanup, port, env, image):
+    def __init__(self, root, cleanup, port, env, image, *, read_port=None):
         self.port = port
         state = root / "sessions"
         state.mkdir(mode=0o700)
@@ -50,15 +61,22 @@ class ContainerConsole:
         for suffix in ("-workers", ""):
             cleanup.callback(subprocess.run, ["docker", "rm", "-f", name + suffix],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["docker", "run", "-d", "--name", name + "-workers", *common, image,
-                        "mount-worker-launcher", "-mount-state-dir", "/sessions"],
+        read_options = []
+        if read_port:
+            read_options = [
+                "-v", f"{root / 'cert.pem'}:/config/cert.pem:ro", "-v", f"{root / 'tls.key'}:/config/tls.key:ro",
+                "-e", f"DJFS_READ_LISTEN=127.0.0.1:{read_port}",
+                "-e", "DJFS_READ_TLS_CERT=/config/cert.pem", "-e", "DJFS_READ_TLS_KEY=/config/tls.key",
+            ]
+        subprocess.run(["docker", "run", "-d", "--name", name + "-workers", *common, *read_options, image,
+                        "meta-server", "-mount-state-dir", "/sessions"],
                        check=True, stdout=subprocess.DEVNULL)
         mounts = [arg for f in ("config.json", "cert.pem", "tls.key", "key")
                   for arg in ("-v", f"{root / f}:/config/{f}:ro")]
         subprocess.run(["docker", "create", "--name", name, *common, "-e", "META_PASSWORD", *mounts, image,
                         "-config", "/config/config.json", "-listen", f"127.0.0.1:{port}",
                         "-tls-cert", "/config/cert.pem", "-tls-key", "/config/tls.key",
-                        "-mount-state-dir", "/sessions", "-external-mount-workers"],
+                        "-mount-state-dir", "/sessions", "-external-meta-server"],
                        env=env, check=True, stdout=subprocess.DEVNULL)
 
     def start(self):

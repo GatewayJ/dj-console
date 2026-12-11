@@ -7,21 +7,33 @@ import (
 	"syscall"
 )
 
+// PageVersion 1 can return a directory's existing native batch on open.
+// An older peer ignores the additional request field and uses ordinary List.
+const dirPageVersion = 1
+
 type dirRequest struct {
-	Op         string
-	ID         uint64
-	Inode      Ino
-	Plus       bool
-	Entries    []*Entry
-	Offset     int
-	ReadOffset *int
-	Name       string
-	Attr       *Attr
+	PageVersion uint8 `msgpack:",omitempty"`
+	Op          string
+	ID          uint64
+	Inode       Ino
+	Plus        bool
+	Entries     []*Entry
+	Offset      int
+	ReadOffset  *int
+	Name        string
+	Attr        *Attr
 }
 type dirReply struct {
 	RPCStatus
 	ID      uint64
 	Entries []*Entry
+	End     bool `msgpack:",omitempty"`
+}
+
+// The snapshot never advances the native read offset. The client reports
+// consumption with the next operation, just as for a partial FUSE read.
+type mountDirectoryPage interface {
+	mountPage(initial bool) ([]*Entry, bool)
 }
 
 // The native directory handler expects the VFS handle lock to protect Read and
@@ -44,7 +56,13 @@ func (w *worker) directory(ctx Context, out http.ResponseWriter, r *http.Request
 		reply.set(st)
 		if st == 0 {
 			reply.ID = w.serial.Add(1)
-			w.dirs.Store(reply.ID, &workerDir{handle: d})
+			handle := &workerDir{handle: d}
+			if page, ok := d.(mountDirectoryPage); ok && a.PageVersion == dirPageVersion {
+				handle.Lock()
+				defer handle.Unlock()
+				reply.Entries, reply.End = page.mountPage(true)
+			}
+			w.dirs.Store(reply.ID, handle)
 		}
 	} else if value, ok := w.dirs.Load(a.ID); ok {
 		d := value.(*workerDir)
@@ -61,6 +79,9 @@ func (w *worker) directory(ctx Context, out http.ResponseWriter, r *http.Request
 				entries, st := d.handle.List(ctx, a.Offset)
 				reply.Entries = entries
 				reply.set(st)
+				if page, ok := d.handle.(mountDirectoryPage); ok && st == 0 && a.PageVersion == dirPageVersion {
+					_, reply.End = page.mountPage(false)
+				}
 			case "insert":
 				d.handle.Insert(a.Inode, a.Name, a.Attr)
 			case "delete":
@@ -78,7 +99,7 @@ func (w *worker) directory(ctx Context, out http.ResponseWriter, r *http.Request
 	} else {
 		reply.set(syscall.EBADF)
 	}
-	writeValue(out, reply)
+	writeMountValue(out, reply, a.PageVersion == dirPageVersion && len(reply.Entries) > 0)
 }
 
 type rpcDir struct {
@@ -87,19 +108,20 @@ type rpcDir struct {
 	mu            sync.Mutex
 	start         int
 	entries       []*Entry
+	end           bool
 	pendingOffset *int
 	failed        syscall.Errno
 }
 
 func (m *rpcMeta) NewDirHandler(ctx Context, inode Ino, plus bool, initial []*Entry) (DirHandler, syscall.Errno) {
 	var reply dirReply
-	if err := m.call(ctx, "Directory", dirRequest{Op: "open", Inode: inode, Plus: plus, Entries: initial}, &reply); err != nil {
+	if err := m.call(ctx, "Directory", dirRequest{Op: "open", PageVersion: dirPageVersion, Inode: inode, Plus: plus, Entries: initial}, &reply); err != nil {
 		return nil, callErrno(ctx, err)
 	}
 	if st := reply.errno(); st != 0 {
 		return nil, st
 	}
-	return &rpcDir{m: m, id: reply.ID}, 0
+	return &rpcDir{m: m, id: reply.ID, entries: reply.Entries, end: reply.End}, 0
 }
 
 // The caller holds mu. A failed invalidation has an unknown result on the
@@ -126,20 +148,24 @@ func (d *rpcDir) List(ctx Context, offset int) ([]*Entry, syscall.Errno) {
 	}
 	// A native batch typically spans many FUSE reads. Send it across the
 	// network once, including when the kernel requests smaller read buffers.
-	if offset >= d.start && offset-d.start < len(d.entries) {
+	if offset >= d.start && (offset-d.start < len(d.entries) || d.end && offset-d.start == len(d.entries)) {
+		// Each native List records the full batch as consumed. A subsequent
+		// Read may replace this with the smaller offset returned by FUSE.
+		end := d.start + len(d.entries)
+		d.pendingOffset = &end
 		return d.entries[offset-d.start:], 0
 	}
-	r := d.op(ctx, dirRequest{Op: "list", Offset: offset})
+	r := d.op(ctx, dirRequest{Op: "list", Offset: offset, PageVersion: dirPageVersion})
 	if st := r.errno(); st != 0 {
 		return nil, st
 	}
-	d.start, d.entries = offset, r.Entries
+	d.start, d.entries, d.end = offset, r.Entries, r.End
 	return d.entries, 0
 }
 func (d *rpcDir) change(arg dirRequest) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.entries = nil
+	d.entries, d.end = nil, false
 	if d.failed == 0 {
 		d.failed = d.op(d.m.ctx, arg).errno()
 	}
@@ -161,7 +187,7 @@ func (d *rpcDir) Close() {
 	}
 	d.op(d.m.ctx, dirRequest{Op: "close"})
 	d.id = 0
-	d.entries = nil
+	d.entries, d.end = nil, false
 	d.failed = syscall.EBADF
 }
 

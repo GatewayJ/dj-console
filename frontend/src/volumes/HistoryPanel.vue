@@ -3,7 +3,11 @@ import { computed } from "vue";
 import { bytes, stamp } from "../format.js";
 import Metrics from "../components/Metrics.vue";
 import DataTable from "../components/DataTable.vue";
-const props = defineProps({ data: Object });
+import { useMonitoring } from "../monitor/useMonitoring.js";
+import RpcPanel from "../monitor/RpcPanel.vue";
+import { serviceStatus } from "../monitor/metrics.js";
+const props = defineProps({ data: Object, volume: String });
+const {data: monitor, error: monitorError} = useMonitoring(() => props.volume);
 const rates = computed(() => {
   const fmt = (key, fn) =>
     props.data.performance.values?.[key] == null
@@ -28,6 +32,9 @@ const rates = computed(() => {
       }}
     </p>
   </section>
+  <p role="alert" class="error" v-if="monitorError">{{ monitorError }}</p>
+  <RpcPanel v-if="monitor?.Status === 'online'" :operations="monitor.Operations" :volume="volume" />
+  <p class="muted" v-else-if="monitor">元数据服务{{serviceStatus[monitor.Status]}}，当前没有可用的 RPC 指标。</p>
   <section class="panel">
     <h2>本次运行的最近 96 次容量采样</h2>
     <DataTable

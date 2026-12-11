@@ -1,0 +1,483 @@
+--- a/pkg/meta/base.go
++++ b/pkg/meta/base.go
+@@ -270,14 +270,17 @@
+ }
+ 
+ type baseMeta struct {
++	root Ino // first for 64-bit atomic alignment on 32-bit platforms
+ 	sync.Mutex
+-	addr string
+-	conf *Config
++	addr         string
++	conf         *Config
++	mountStop    func()
++	mountTrash   string
++	mountDeletes *mountDeleteQueue
+ 	// fmt is reloaded in the background while other goroutines read it, so it is
+ 	// only ever accessed through getFormat/setFormat
+ 	fmt atomic.Pointer[Format]
+ 
+-	root         Ino
+ 	txlocks      [nlocks]sync.Mutex // Pessimistic locks to reduce conflict
+ 	subTrash     internalNode
+ 	sid          uint64
+@@ -572,13 +575,13 @@
+ 	}
+ 	m.subdirInfoG.WithLabelValues(subdir).Set(1)
+ 
+-	go func() {
++	m.runSessionTask(func() {
+ 		for {
+ 			if m.sessCtx != nil && m.sessCtx.Canceled() {
+ 				return
+ 			}
+ 			var totalSpace, availSpace, iused, iavail uint64
+-			err := m.StatFS(Background(), m.root, &totalSpace, &availSpace, &iused, &iavail)
++			err := m.StatFS(Background(), m.rootInode(), &totalSpace, &availSpace, &iused, &iavail)
+ 			if err == 0 {
+ 				m.usedSpaceG.Set(float64(totalSpace - availSpace))
+ 				m.usedInodesG.Set(float64(iused))
+@@ -586,19 +589,23 @@
+ 				m.totalInodesG.Set(float64(iused + iavail))
+ 			}
+ 			m.updateQuotaMetrics()
+-			utils.SleepWithJitter(time.Second * 10)
+-		}
+-	}()
+-
+-	go func() {
++			if !m.sleepSession(m.sessCtx, time.Second*10) {
++				return
++			}
++		}
++	})
++
++	m.runSessionTask(func() {
+ 		for {
+ 			if m.sessCtx != nil && m.sessCtx.Canceled() {
+ 				return
+ 			}
+ 			m.cleanupQuotaMetrics()
+-			utils.SleepWithJitter(time.Hour)
+-		}
+-	}()
++			if !m.sleepSession(m.sessCtx, time.Hour) {
++				return
++			}
++		}
++	})
+ }
+ 
+ func (m *baseMeta) InitMetrics(reg prometheus.Registerer) {
+@@ -645,12 +652,16 @@
+ 	return logEncode([]byte(name))
+ }
+ 
++func (m *baseMeta) rootInode() Ino {
++	return Ino(atomic.LoadUint64((*uint64)(&m.root)))
++}
++
+ func (m *baseMeta) checkRoot(inode Ino) Ino {
+ 	switch inode {
+ 	case 0:
+ 		return RootInode // force using Root inode
+ 	case RootInode:
+-		return m.root
++		return m.rootInode()
+ 	default:
+ 		return inode
+ 	}
+@@ -789,10 +800,21 @@
+ 	return m.newSessionInfo()
+ }
+ 
+-func (m *baseMeta) NewSession(record bool) error {
++func (m *baseMeta) NewSession(record bool) (err error) {
+ 	m.sessCtx = Background()
+ 	ctx := m.sessCtx
+-	go m.refresh(ctx)
++	if m.mountStop == nil {
++		go m.refresh(ctx)
++	} else {
++		// Do not refresh a partially initialized remote SID.
++		defer func() {
++			if err != nil {
++				ctx.Cancel()
++				return
++			}
++			m.sessWG.Go(func() { m.refresh(ctx) })
++		}()
++	}
+ 
+ 	if err := m.en.cacheACLs(ctx); err != nil {
+ 		return err
+@@ -827,7 +849,9 @@
+ 	go m.flushStats(ctx)
+ 	go m.flushDirStat(ctx)
+ 	go m.flushQuotas(ctx)
+-	m.startDeleteSliceTasks() // start MaxDeletes tasks
++	if m.mountStop == nil {
++		m.startDeleteSliceTasks()
++	}
+ 
+ 	if !m.conf.NoBGJob {
+ 		m.sessWG.Add(4)
+@@ -857,7 +881,7 @@
+ 	}
+ 	m.sessWG.Add(m.conf.MaxDeletes)
+ 	m.dSliceWG.Add(m.conf.MaxDeletes)
+-	m.dslices = make(chan Slice, m.conf.MaxDeletes*10240)
++	m.dslices = make(chan Slice, m.conf.MaxDeletes*deleteQueuePerWorker)
+ 	for i := 0; i < m.conf.MaxDeletes; i++ {
+ 		go func(dslices chan Slice) {
+ 			defer m.sessWG.Done()
+@@ -905,6 +929,14 @@
+ 
+ const UmountCode = 11
+ 
++func (m *baseMeta) invalidateMount() {
++	if m.mountStop != nil {
++		m.mountStop()
++		return
++	}
++	os.Exit(UmountCode)
++}
++
+ // reloadFormat reloads the stored format and republishes it.
+ func (m *baseMeta) reloadFormat() {
+ 	old := m.getFormat()
+@@ -912,18 +944,21 @@
+ 	if err != nil {
+ 		if errors.Is(err, ErrNotFormatted) {
+ 			logger.Errorf("reload setting: %s", err)
+-			os.Exit(UmountCode)
++			m.invalidateMount()
++			return
+ 		}
+ 		logger.Warnf("reload setting: %s", err)
+ 		return
+ 	}
+ 	if format.MetaVersion > MaxVersion {
+ 		logger.Errorf("incompatible metadata version %d > max version %d", format.MetaVersion, MaxVersion)
+-		os.Exit(UmountCode)
++		m.invalidateMount()
++		return
+ 	}
+ 	if format.UUID != old.UUID {
+ 		logger.Errorf("UUID changed from %s to %s", old.UUID, format.UUID)
+-		os.Exit(UmountCode)
++		m.invalidateMount()
++		return
+ 	}
+ 	if !reflect.DeepEqual(format, old) {
+ 		m.msgCallbacks.Lock()
+@@ -943,10 +978,12 @@
+ 		if ctx.Canceled() {
+ 			return
+ 		}
+-		if m.conf.Heartbeat > 0 {
+-			utils.SleepWithJitter(m.conf.Heartbeat)
+-		} else { // use default value
+-			utils.SleepWithJitter(time.Second * 12)
++		heartbeat := m.conf.Heartbeat
++		if heartbeat <= 0 {
++			heartbeat = 12 * time.Second
++		}
++		if !m.sleepSession(ctx, heartbeat) {
++			return
+ 		}
+ 		m.sesMu.Lock()
+ 		if m.umounting {
+@@ -980,7 +1017,7 @@
+ 		if ok, err := m.en.setIfSmall("lastCleanupSessions", time.Now().Unix(), int64((m.conf.Heartbeat * 9 / 10).Seconds())); err != nil {
+ 			logger.Warnf("checking counter lastCleanupSessions: %s", err)
+ 		} else if ok {
+-			go m.CleanStaleSessions(ctx)
++			m.runSessionTask(func() { m.CleanStaleSessions(ctx) })
+ 		}
+ 	}
+ }
+@@ -1015,6 +1052,9 @@
+ 	}
+ 	if m.sessCtx != nil {
+ 		m.sessCtx.Cancel()
++	}
++	if m.mountStop != nil {
++		m.stopMountDeletes()
+ 	}
+ 	m.sessWG.Wait()
+ 	m.stopDeleteSliceTasks()
+@@ -1202,7 +1242,8 @@
+ 	var err error
+ 	if !m.conf.FastStatfs || used == unknownUsage || inodes == unknownUsage {
+ 		var remoteUsed int64 // using an additional variable here to ensure the assignment inside `utils.WithTimeout` does not change the `used` variable again after a timeout.
+-		err = utils.WithTimeout(ctx, func(context.Context) error {
++		err = m.withSessionTimeout(ctx, func(context.Context) error {
++			var err error
+ 			remoteUsed, err = m.en.getCounter(usedSpace)
+ 			return err
+ 		}, time.Millisecond*150)
+@@ -1210,7 +1251,8 @@
+ 			used = remoteUsed
+ 		}
+ 		var remoteInodes int64
+-		err = utils.WithTimeout(ctx, func(context.Context) error {
++		err = m.withSessionTimeout(ctx, func(context.Context) error {
++			var err error
+ 			remoteInodes, err = m.en.getCounter(totalInodes)
+ 			return err
+ 		}, time.Millisecond*150)
+@@ -1289,7 +1331,7 @@
+ 		}
+ 	}
+ 	if name == ".." {
+-		if parent == m.root {
++		if parent == m.rootInode() {
+ 			name = "."
+ 		} else {
+ 			if st := m.GetAttr(ctx, parent, attr); st != 0 {
+@@ -1309,7 +1351,7 @@
+ 		*inode = parent
+ 		return 0
+ 	}
+-	if parent == RootInode && name == TrashName {
++	if parent == RootInode && name == m.trashName() {
+ 		if st := m.GetAttr(ctx, TrashInode, attr); st != 0 {
+ 			return st
+ 		}
+@@ -1484,11 +1526,13 @@
+ 	if inode == RootInode || inode == TrashInode {
+ 		// doGetAttr could overwrite the `attr` after timeout
+ 		var a Attr
+-		e := utils.WithTimeout(ctx, func(context.Context) error {
+-			err = m.en.doGetAttr(ctx, inode, &a)
++		e := m.withSessionTimeout(ctx, func(context.Context) error {
++			if st := m.en.doGetAttr(ctx, inode, &a); st != 0 {
++				return st
++			}
+ 			return nil
+ 		}, time.Millisecond*300)
+-		if e == nil && err == 0 {
++		if e == nil {
+ 			*attr = a
+ 		} else {
+ 			err = 0
+@@ -1578,7 +1622,7 @@
+ 		m.freeInodes.next++
+ 	}
+ 	if m.freeInodes.maxid-m.freeInodes.next == inodeNeedPrefetch {
+-		go m.prefetchInodes()
++		m.runSessionTask(m.prefetchInodes)
+ 	}
+ 	return Ino(n), nil
+ }
+@@ -1639,7 +1683,7 @@
+ 	if parent.IsTrash() {
+ 		return syscall.EPERM
+ 	}
+-	if parent == RootInode && name == TrashName {
++	if parent == RootInode && name == m.trashName() {
+ 		return syscall.EPERM
+ 	}
+ 	if m.conf.ReadOnly {
+@@ -1738,7 +1782,7 @@
+ 	if parent.IsTrash() {
+ 		return syscall.EPERM
+ 	}
+-	if parent == RootInode && name == TrashName {
++	if parent == RootInode && name == m.trashName() {
+ 		return syscall.EPERM
+ 	}
+ 	if m.conf.ReadOnly {
+@@ -1827,7 +1871,7 @@
+ }
+ 
+ func (m *baseMeta) Unlink(ctx Context, parent Ino, name string, skipCheckTrash ...bool) syscall.Errno {
+-	if parent == RootInode && name == TrashName || parent.IsTrash() && ctx.Uid() != 0 {
++	if parent == RootInode && name == m.trashName() || parent.IsTrash() && ctx.Uid() != 0 {
+ 		return syscall.EPERM
+ 	}
+ 	if m.conf.ReadOnly {
+@@ -1858,7 +1902,7 @@
+ 	if name == ".." {
+ 		return syscall.ENOTEMPTY
+ 	}
+-	if parent == RootInode && name == TrashName || parent == TrashInode || parent.IsTrash() && ctx.Uid() != 0 {
++	if parent == RootInode && name == m.trashName() || parent == TrashInode || parent.IsTrash() && ctx.Uid() != 0 {
+ 		return syscall.EPERM
+ 	}
+ 	if m.conf.ReadOnly {
+@@ -1921,7 +1965,7 @@
+ }
+ 
+ func (m *baseMeta) Rename(ctx Context, parentSrc Ino, nameSrc string, parentDst Ino, nameDst string, flags uint32, inode *Ino, attr *Attr) syscall.Errno {
+-	if parentSrc == RootInode && nameSrc == TrashName || parentDst == RootInode && nameDst == TrashName {
++	if parentSrc == RootInode && nameSrc == m.trashName() || parentDst == RootInode && nameDst == m.trashName() {
+ 		return syscall.EPERM
+ 	}
+ 	if parentDst.IsTrash() || parentSrc.IsTrash() && ctx.Uid() != 0 {
+@@ -2170,7 +2214,7 @@
+ 		if f != nil {
+ 			tierID = int(f.attr.Tier)
+ 		}
+-		go m.compactChunk(inode, indx, false, false, tierID)
++		m.runSessionTask(func() { m.compactChunk(inode, indx, false, false, tierID) })
+ 	}
+ 	return 0
+ }
+@@ -2223,7 +2267,7 @@
+ 		m.updateUserGroupStat(ctx, attr.Uid, attr.Gid, delta.space, 0)
+ 		if numSlices%100 == 99 || numSlices > 350 {
+ 			if numSlices < maxSlices {
+-				go m.compactChunk(inode, indx, false, false, int(attr.Tier))
++				m.runSessionTask(func() { m.compactChunk(inode, indx, false, false, int(attr.Tier)) })
+ 			} else {
+ 				m.compactChunk(inode, indx, true, false, int(attr.Tier))
+ 			}
+@@ -2307,8 +2351,8 @@
+ 	if st := m.Access(ctx, inode, mmask, &attr); st != 0 {
+ 		return st
+ 	}
+-	if inode == m.root {
+-		attr.Parent = m.root
++	if inode == m.rootInode() {
++		attr.Parent = m.rootInode()
+ 	}
+ 	*entries = []*Entry{
+ 		{
+@@ -2387,7 +2431,7 @@
+ 	getDirPath := func(ino Ino) (string, error) {
+ 		var names []string
+ 		var attr Attr
+-		for ino != RootInode && ino != m.root {
++		for ino != RootInode && ino != m.rootInode() {
+ 			if st := m.en.doGetAttr(ctx, ino, &attr); st != 0 {
+ 				return "", fmt.Errorf("getattr inode %d: %s", ino, st)
+ 			}
+@@ -2406,7 +2450,7 @@
+ 				}
+ 			}
+ 			if attr.Parent == RootInode && ino == TrashInode {
+-				name = TrashName
++				name = m.trashName()
+ 			}
+ 			if name == "" {
+ 				return "", fmt.Errorf("entry %d/%d not found", attr.Parent, ino)
+@@ -2414,7 +2458,7 @@
+ 			names = append(names, name)
+ 			ino = attr.Parent
+ 		}
+-		if m.root != RootInode && ino == RootInode {
++		if m.rootInode() != RootInode && ino == RootInode {
+ 			return outside, nil
+ 		}
+ 		names = append(names, "/") // add root
+@@ -2760,9 +2804,9 @@
+ 		if ps[0] != "" {
+ 			var attr Attr
+ 			var inode Ino
+-			r := m.Lookup(ctx, m.root, ps[0], &inode, &attr, true)
++			r := m.Lookup(ctx, m.rootInode(), ps[0], &inode, &attr, true)
+ 			if r == syscall.ENOENT {
+-				r = m.Mkdir(ctx, m.root, ps[0], 0777, 0, 0, &inode, &attr)
++				r = m.Mkdir(ctx, m.rootInode(), ps[0], 0777, 0, 0, &inode, &attr)
+ 			}
+ 			if r != 0 {
+ 				return r
+@@ -2781,13 +2825,16 @@
+ }
+ 
+ func (m *baseMeta) chroot(inode Ino) {
+-	m.root = inode
++	atomic.StoreUint64((*uint64)(&m.root), uint64(inode))
+ }
+ 
+ func (m *baseMeta) resolve(ctx Context, dpath string, inode *Ino, create bool) syscall.Errno {
+ 	var attr Attr
+ 	*inode = RootInode
+-	umask := utils.GetUmask()
++	var umask int
++	if create {
++		umask = utils.GetUmask()
++	}
+ 	for dpath != "" {
+ 		ps := strings.SplitN(dpath, "/", 2)
+ 		if ps[0] != "" {
+@@ -3026,10 +3073,10 @@
+ 			return // will be cleanup later
+ 		}
+ 	}
+-	go func() {
++	m.runSessionTask(func() {
+ 		m.en.doDeleteFileData(inode, length)
+ 		<-m.maxDeleting
+-	}()
++	})
+ }
+ 
+ func (m *baseMeta) deleteSlice_(id uint64, size uint32) {
+@@ -3044,6 +3091,10 @@
+ 
+ func (m *baseMeta) deleteSlice(id uint64, size uint32) {
+ 	if id == 0 || m.conf.MaxDeletes == 0 {
++		return
++	}
++	if m.mountStop != nil && m.sessCtx != nil && !m.conf.ReadOnly && m.conf.MaxDeletes > 0 {
++		m.queueMountDelete(Slice{Id: id, Size: size})
+ 		return
+ 	}
+ 	m.dSliceMu.Lock()
+@@ -3399,7 +3450,7 @@
+ 
+ func (m *baseMeta) Clone(ctx Context, srcParentIno, srcIno, parent Ino, name string, cmode uint8, cumask uint16, concurrency uint8, count, total *uint64) syscall.Errno {
+ 
+-	if srcIno.IsTrash() || srcParentIno.IsTrash() || parent.IsTrash() || (parent == RootInode && name == TrashName) {
++	if srcIno.IsTrash() || srcParentIno.IsTrash() || parent.IsTrash() || (parent == RootInode && name == m.trashName()) {
+ 		return syscall.EPERM
+ 	}
+ 
+@@ -3884,8 +3935,8 @@
+ 	if st = m.Access(ctx, inode, mmask, &attr); st != 0 {
+ 		return nil, st
+ 	}
+-	if inode == m.root {
+-		attr.Parent = m.root
++	if inode == m.rootInode() {
++		attr.Parent = m.rootInode()
+ 	}
+ 
+ 	initEntries = append(initEntries, &Entry{
+--- a/pkg/meta/quota.go
++++ b/pkg/meta/quota.go
+@@ -203,12 +203,12 @@
+ 		m.updateDirStat(ctx, parent, length, space, 0)
+ 		m.updateDirQuota(ctx, parent, space, 0)
+ 	} else {
+-		go func() {
++		m.runSessionTask(func() {
+ 			for p, v := range m.en.doGetParents(ctx, inode) {
+ 				m.updateDirStat(ctx, p, length*int64(v), space*int64(v), 0)
+ 				m.updateDirQuota(ctx, p, space*int64(v), 0)
+ 			}
+-		}()
++		})
+ 	}
+ }
+ 
+--- a/pkg/version/version.go
++++ b/pkg/version/version.go
+@@ -45,10 +45,11 @@
+ 	if pr != "" {
+ 		pr = "-" + pr
+ 	}
+-	if strings.Contains(s.build, "Format") {
+-		s.build = "unknown"
++	build := s.build
++	if strings.Contains(build, "Format") {
++		build = "unknown"
+ 	}
+-	return fmt.Sprintf("%d.%d.%d%s+%s", s.major, s.minor, s.patch, pr, s.build)
++	return fmt.Sprintf("%d.%d.%d%s+%s", s.major, s.minor, s.patch, pr, build)
+ }
+ 
+ func Version() string {

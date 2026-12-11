@@ -46,7 +46,9 @@ func (s *server) loadGuideVolume(w http.ResponseWriter, r *http.Request) (filesy
 
 type mountCredential struct{ Token, URL string }
 
-func (s *server) credentialForMount(host string, p filesystem.Profile, f jfsclient.Setting) (mountCredential, deployment.MountStorage, int, error) {
+// The browser can inspect a volume without issuing a credential. Keep the
+// original API for clients that download the guide and token together.
+func (s *server) prepareMount(host string, p filesystem.Profile, f jfsclient.Setting, issue bool) (mountCredential, deployment.MountStorage, int, error) {
 	if !strings.HasPrefix(p.MetaURL, "postgres://") {
 		return mountCredential{}, deployment.MountStorage{}, 422, errors.New("Token 挂载需要 PostgreSQL 元数据库")
 	}
@@ -54,12 +56,18 @@ func (s *server) credentialForMount(host string, p filesystem.Profile, f jfsclie
 	if err != nil {
 		return mountCredential{}, binding, 422, err
 	}
-	token, err := s.mountToken(p, f.UUID)
-	if err != nil {
-		return mountCredential{}, binding, 503, err
-	}
 	uri := url.URL{Scheme: "djfs", Host: host, Path: "/" + p.Name}
-	return mountCredential{token, uri.String()}, binding, 200, nil
+	c := mountCredential{URL: uri.String()}
+	if issue {
+		c.Token, err = s.mountToken(p, f.UUID)
+		if errors.Is(err, errMountTokenRevoked) {
+			return mountCredential{}, binding, http.StatusConflict, err
+		}
+		if err != nil {
+			return mountCredential{}, binding, http.StatusServiceUnavailable, err
+		}
+	}
+	return c, binding, http.StatusOK, nil
 }
 
 func (s *server) issueMountToken(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +75,7 @@ func (s *server) issueMountToken(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	credential, _, status, err := s.credentialForMount(r.Host, p, f)
+	credential, _, status, err := s.prepareMount(r.Host, p, f, true)
 	if err != nil {
 		problem(w, status, err.Error())
 		return
@@ -76,6 +84,11 @@ func (s *server) issueMountToken(w http.ResponseWriter, r *http.Request) {
 }
 
 type rpcGuide struct {
+	ActiveRPC                                int
+	UUID                                     string
+	TokenRevoked, TLS                        bool
+	STSMode                                  string `json:",omitempty"`
+	STSWarning                               string `json:",omitempty"`
 	Token                                    string `json:",omitempty"`
 	TokenFile                                string `json:",omitempty"`
 	ClientMetaURL, ClientStorage             string
@@ -108,7 +121,7 @@ func tokenGuideTargets(p filesystem.Profile, uri, filename string) []guideTarget
 
 func (s *server) mountGuide(w http.ResponseWriter, r *http.Request) {
 	mode := r.URL.Query().Get("mode")
-	if mode != "" && mode != "direct" {
+	if mode != "" && mode != "direct" && mode != "token" {
 		problem(w, 400, "挂载指南模式无效")
 		return
 	}
@@ -118,16 +131,36 @@ func (s *server) mountGuide(w http.ResponseWriter, r *http.Request) {
 	}
 	canEdit := s.profiles[p.Name].Name == "" && !p.Independent && !p.ScopedS3
 	hasRPCGuide := strings.HasPrefix(p.MetaURL, "postgres://") && deployment.SupportsMountStorage(f.Storage)
-	if mode != "direct" && hasRPCGuide {
-		g := rpcGuide{CanEdit: canEdit, CanSelectDirect: true, MountAccess: p.MountAccess, DirectoryQuota: p.DirectoryQuota}
-		credential, binding, status, err := s.credentialForMount(r.Host, p, f)
+	if mode == "token" || (mode == "" && hasRPCGuide) {
+		g := rpcGuide{
+			UUID: f.UUID, CanEdit: canEdit, CanSelectDirect: true, TLS: r.TLS != nil,
+			MountAccess: p.MountAccess, DirectoryQuota: p.DirectoryQuota,
+		}
+		credential, binding, status, err := s.prepareMount(r.Host, p, f, mode == "")
 		if err != nil {
-			if status != 422 {
+			if status != http.StatusUnprocessableEntity && status != http.StatusConflict {
 				problem(w, status, err.Error())
 				return
 			}
 			g.RPCUnavailable = err.Error()
+			g.TokenRevoked = errors.Is(err, errMountTokenRevoked)
 		} else {
+			endpoint, err := s.createDefaults.EndpointFor(binding.Endpoint)
+			if err != nil {
+				problem(w, http.StatusUnprocessableEntity, err.Error())
+				return
+			}
+			g.STSMode, g.STSWarning = mountSTSConfig(endpoint)
+			g.TokenRevoked = s.mountTokenRevoked(p, f.UUID)
+			s.mounts.sessions.Range(func(_, value any) bool {
+				m := value.(*mountSession)
+				if m.setting.Name == p.Name && m.setting.UUID == f.UUID {
+					if _, active := m.snapshot(); active {
+						g.ActiveRPC++
+					}
+				}
+				return true
+			})
 			g.Token, g.TokenFile = credential.Token, p.Name+".token"
 			g.ClientMetaURL, g.ClientStorage = credential.URL, binding.ClientBucket
 			g.Targets = tokenGuideTargets(p, credential.URL, g.TokenFile)
@@ -136,6 +169,6 @@ func (s *server) mountGuide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g := makeGuide(p, f, s.runtime.CLI, s.createDefaults)
-	g.CanEdit, g.CanSelectDirect = canEdit, hasRPCGuide
+	g.CanEdit, g.CanSelectDirect = canEdit, mode == "direct" || hasRPCGuide
 	respond(w, 200, g)
 }

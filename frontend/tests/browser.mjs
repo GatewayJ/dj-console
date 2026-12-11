@@ -1,3 +1,4 @@
+import { checkLayouts } from "./layout.mjs";
 import { cliTools } from "../src/volumes/cliTools.js";
 // The smoke fixture supplies a temporary PostgreSQL database, volume and administrator.
 import { bytes } from "../src/format.js";
@@ -51,9 +52,12 @@ try {
   await newName.fill("v".repeat(41));
   assert.equal(await newName.evaluate((el) => el.validity.patternMismatch), true);
   await newName.fill("preview-volume");
+  assert.equal(await dialog.locator('[name="AccountMode"]').isVisible(), false);
+  await dialog.getByText("高级设置 · 数据库账号和直连权限").click();
   await page.waitForFunction(() =>
     Boolean(document.querySelector('[name="MountPassword"]')?.value),
   );
+  assert.equal(await dialog.locator('[name="MountPassword"]').getAttribute("type"), "password");
   const write = dialog.getByLabel("写入文件");
   const quota = dialog.getByLabel("管理目录配额");
   assert.ok(await write.isChecked());
@@ -62,7 +66,7 @@ try {
   await write.uncheck();
   assert.ok(await quota.isEnabled());
   assert.ok(await quota.isChecked());
-  const account = dialog.getByLabel("挂载账号模式");
+  const account = dialog.getByLabel("元数据库账号模式");
   assert.equal(await account.inputValue(), "independent");
   // Inspect the browser payload in each mode without provisioning on this fixture's mock endpoints.
   let submission;
@@ -96,6 +100,8 @@ try {
   await click("创建文件系统");
   await click("接入已有 JuiceFS 卷", dialog);
   const existingName = dialog.locator('[name="Name"]');
+  await existingName.waitFor();
+  assert.equal(await dialog.locator('[name="Endpoint"]').count(), 0);
   for (const length of [40, 41, 63, 64]) {
     await existingName.fill("v".repeat(length));
     assert.equal(await existingName.evaluate((el) => el.validity.patternMismatch), length > 63);
@@ -105,6 +111,8 @@ try {
   await dialog.locator('[name="MetaURL"]').fill(meta);
   await dialog.locator('[name="Password"]').fill(metaPassword);
   await click("验证并接入", dialog);
+  await heading("卷配置");
+  await checkLayouts(page);
   await heading("卷配置");
   const volumeSearch = page.getByRole("searchbox", { name: "搜索卷名或租户" });
   await volumeSearch.fill("missing-volume");
@@ -138,6 +146,9 @@ try {
   });
   await click("上传", dialog);
   await page.getByRole("cell", { name: "hello.txt", exact: true }).waitFor();
+  await page.getByLabel("筛选本页文件").fill("not-present");
+  await page.getByText("本页没有匹配的文件或目录").waitFor();
+  await page.getByLabel("筛选本页文件").clear();
   await click("操作", page.getByRole("row").filter({ hasText: "hello.txt" }));
   const download = dialog.getByRole("link", { name: "下载文件" });
   const [file] = await Promise.all([
@@ -243,6 +254,11 @@ try {
     await tab(label);
     await heading(title);
   }
+  // This local file volume has no STS. Reading credentials requires an
+  // explicit switch to the direct guide.
+  await page.getByText("Token 挂载需要 S3 存储").waitFor();
+  assert.equal(await page.locator(".guide-password input").count(), 0);
+  await click("查看数据库直连指南（含数据库凭证）");
   await page.locator("#guide-target").selectOption({ label: "服务器本机" });
   await page.locator(".guide-command pre").waitFor();
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
@@ -259,6 +275,15 @@ try {
   await page.getByRole("link", { name: "配置文件" }).click();
   const editor = page.locator("#config-json");
   const original = await editor.inputValue();
+  await page.getByText("配置字段说明", {exact:true}).click();
+  await click("复制 DJFS_READ_LISTEN 示例");
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "DJFS_READ_LISTEN=192.0.2.10:19121");
+  await editor.fill('{"password": temporary_invalid_value}');
+  assert.ok(await button("保存并重新加载").isDisabled());
+  assert.ok(!(await page.locator("#json-feedback").innerText()).includes("temporary_invalid_value"));
+  await editor.fill('{"precision":9007199254740993}');
+  await click("格式化 JSON");
+  assert.ok((await editor.inputValue()).includes("9007199254740993"));
   await editor.fill(original + "\n");
   await page.getByRole("link", { name: "元数据 ER 图" }).click();
   await page.locator(".er-map").waitFor();
@@ -287,7 +312,8 @@ try {
     (await editor.inputValue()) === original + "\n",
     "retained config draft",
   );
-  await click("保存并重新加载");
+  await editor.focus();
+  await page.keyboard.press("Control+s");
   await page.getByText("配置已保存并生效。", { exact: true }).waitFor();
   await click("从磁盘重新加载");
   await page.getByText("已加载磁盘配置。", { exact: true }).waitFor();
@@ -328,6 +354,13 @@ try {
     .filter({ hasText: volume });
   await destroys.getByText("完成", { exact: true }).waitFor();
   await destroys.getByText("失败", { exact: true }).waitFor();
+  await page.getByLabel("本页状态").selectOption("failed");
+  assert.equal(await destroys.count(), 1);
+  await page.getByLabel("全选本页").check();
+  await click("批量复制任务 ID");
+  await page.getByText(/已复制 [1-9][0-9]* 项/).first().waitFor();
+  await click("取消选择");
+  await page.getByLabel("本页状态").selectOption("");
   for (const width of [1280, 390, 320]) {
     await page.setViewportSize({ width, height: 800 });
     const bounds = await page.locator(".filter-bar").evaluate(form => {

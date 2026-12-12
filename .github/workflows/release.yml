@@ -1,0 +1,132 @@
+name: Release binaries
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/scripts/package-release.sh
+      - Makefile
+      - go.mod
+      - go.sum
+      - juicefs/**
+      - frontend/package*.json
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DJFS_VERSION: ${{ github.event.release.tag_name || 'dev' }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.os }}-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: linux, arch: amd64, runner: ubuntu-22.04}
+          - {os: linux, arch: arm64, runner: ubuntu-22.04-arm}
+          - {os: darwin, arch: amd64, runner: macos-15-intel}
+          - {os: darwin, arch: arm64, runner: macos-15}
+          - {os: windows, arch: amd64, runner: ubuntu-24.04}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@v7
+        if: matrix.os != 'windows'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build Console and client
+        if: matrix.os != 'windows'
+        env:
+          CGO_ENABLED: 1
+        run: |
+          make -j"$(getconf _NPROCESSORS_ONLN)" build
+          bin/djfs version | grep -Fx "djfs version $DJFS_VERSION"
+          bin/djfs mount --help | grep -F -- '--token-file'
+          bin/juicefs-console -help
+      - name: Install MinGW
+        if: matrix.os == 'windows'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+      - name: Build Windows client
+        if: matrix.os == 'windows'
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: 1
+          CC: x86_64-w64-mingw32-gcc
+          CXX: x86_64-w64-mingw32-g++
+        run: make -j"$(nproc)" cli CLI_OUTPUT=bin/djfs.exe
+      - name: Package release binaries
+        env:
+          TARGET_OS: ${{ matrix.os }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          for binary in bin/*; do
+            go version -m "$binary" | grep -F "GOOS=$TARGET_OS"
+            go version -m "$binary" | grep -F "GOARCH=$TARGET_ARCH"
+          done
+          bash .github/scripts/package-release.sh "$TARGET_OS" "$TARGET_ARCH"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+
+  windows-smoke:
+    name: Verify Windows client
+    needs: build
+    runs-on: windows-2025
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-windows-amd64
+      - name: Check packaged commands
+        shell: pwsh
+        run: |
+          Expand-Archive djfs-windows-amd64.zip client
+          $version = & ./client/djfs.exe version
+          if ($LASTEXITCODE -ne 0 -or $version -ne "djfs version $env:DJFS_VERSION") {
+            throw "Unexpected client version ($version)"
+          }
+          $helpText = & ./client/djfs.exe mount --help
+          if ($LASTEXITCODE -ne 0 -or -not ($helpText -match '--token-file')) {
+            throw "Could not find --token-file in mount help"
+          }
+
+  publish:
+    if: github.event_name == 'release'
+    needs: windows-smoke
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Upload release files and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        working-directory: dist
+        run: |
+          sha256sum -- *.tar.gz *.zip > SHA256SUMS
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber -- *.tar.gz *.zip SHA256SUMS

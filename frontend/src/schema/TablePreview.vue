@@ -6,7 +6,7 @@ import { api } from "../api.js";
 import { useResource } from "../useResource.js";
 import CellDetail from "./CellDetail.vue";
 
-const props = defineProps({ table: String, label: String, volumes: Array, volume: String });
+const props = defineProps({ table: String, volumes: Array, volume: String });
 const emit = defineEmits(["close", "volume"]);
 const catalog = computed(() => props.table === "console-catalog");
 const offset = ref(0);
@@ -21,6 +21,13 @@ const { data, error, pending, refresh } = useResource(
     ? api.get(table + "/rows?" + new URLSearchParams({ volume, offset }), signal)
     : null,
 );
+const title = computed(() => {
+  if (!data.value) return "数据预览";
+  const { Database, Schema, Table } = data.value;
+  const name = [Database, Schema, Table, selected.value?.field].filter(Boolean).join(".");
+  return name + (selected.value ? " · 字段详情" : " · 数据预览");
+});
+const closeButton = ref(null);
 const columns = computed(() => (data.value?.Columns || []).map((name, i) => {
   const numeric = ["integer", "bigint", "smallint"].includes(data.value.Types[i]);
   const width = numeric
@@ -41,23 +48,28 @@ async function openCell(row, field, event) {
   await nextTick();
   opener?.closest("dialog")?.querySelector(".cell-toolbar button")?.focus();
 }
+async function returnToGrid(reload = false) {
+  selected.value = null;
+  if (reload) refresh();
+  await nextTick();
+  if (reload) closeButton.value?.focus();
+  else opener?.focus();
+}
 async function close() {
   if (!selected.value) return emit("close");
-  selected.value = null;
-  await nextTick();
-  opener?.focus();
+  await returnToGrid();
 }
 </script>
 <template>
-  <Modal class="report-dialog table-preview" :title="selected ? label + '.' + selected.field + ' · 字段详情' : label + ' · 数据预览'" @close="close">
-    <CellDetail v-if="selected" :endpoint="detailURL" v-bind="selected" @back="close" />
+  <Modal class="report-dialog table-preview" :title="title" @close="close">
+    <CellDetail v-if="selected" :endpoint="detailURL" v-bind="selected" @back="returnToGrid" />
     <div v-show="!selected">
       <div class="preview-toolbar">
         <label v-if="!catalog">文件系统
           <select :value="volume" @change="choose"><option v-for="v in volumes" :key="v.Name" :value="v.Name">{{ v.Name }}</option></select>
         </label>
         <button @click="refresh" :disabled="pending">刷新数据</button>
-        <button autofocus @click="emit('close')">关闭</button>
+        <button ref="closeButton" autofocus @click="emit('close')">关闭</button>
       </div>
       <p v-if="!catalog && !volume">当前没有可预览的 PostgreSQL 文件系统。</p>
       <p v-else-if="error" class="error" role="alert">{{ error }}</p>

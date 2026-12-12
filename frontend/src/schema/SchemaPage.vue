@@ -7,7 +7,7 @@ import DataTable from "../components/DataTable.vue";
 import { api } from "../api.js";
 import { useResource } from "../useResource.js";
 const props = defineProps({ selectedVolume: String });
-const preview = ref(null), volume = ref("");
+const preview = ref(""), volume = ref("");
 const detailHeading = ref(null);
 function selectFromGraph(tableId) {
   id.value = tableId;
@@ -37,7 +37,7 @@ const dbLabel = (t) =>
     ? [catalog.value.area, data.value.consoleDatabase]
         .filter(Boolean)
         .join(" · ")
-    : ["JuiceFS 卷元数据库", data.value.volumeDatabase]
+    : ["卷元数据库", data.value.volumeDatabase && "默认数据库 " + data.value.volumeDatabase]
         .filter(Boolean)
         .join(" · ");
 const matches = computed(() =>
@@ -66,8 +66,7 @@ const relations = computed(() =>
   <Skeleton v-else-if="!data" />
   <div v-else id="global-view">
     <p class="schema-intro">
-      PostgreSQL · 1 张 Console 管理表 · {{ data.model.tables.length }} 张
-      JuiceFS 卷元数据表
+      图中展示 Console 卷登记表和 {{ data.model.tables.length }} 张 JuiceFS 卷元数据表。
     </p>
     <div class="schema-layout">
       <section class="panel schema-canvas">
@@ -83,7 +82,7 @@ const relations = computed(() =>
         </div>
         <p class="muted">
           选择表名可查看字段和表内数据。虚线表示 Console 根据卷登记访问对应的
-          schema，实线表示卷内字段之间的逻辑关联。
+          schema，实线表示卷内字段之间的逻辑关联。图中使用默认表前缀 jfs_，数据预览显示所选卷的实际数据库和表名。
         </p>
         <SchemaDiagram
           :model="data.model"
@@ -116,7 +115,7 @@ const relations = computed(() =>
           </p>
           <h2 ref="detailHeading" tabindex="-1">{{ tableName(current) }}</h2>
           <p>{{ current.about }}</p>
-          <button @click="preview = { table: current.id, label: tableName(current) }">预览表数据</button>
+          <button @click="preview = current.id">预览表数据</button>
           <DataTable
             :headers="['字段', '类型', '说明']"
             :rows="current.fields"
@@ -156,7 +155,7 @@ const relations = computed(() =>
     <details class="panel">
       <summary>旧版会话表</summary>
       <h3>jfs_session</h3>
-      <button @click="preview = { table: 'session', label: 'jfs_session' }">预览旧版会话数据</button>
+      <button @click="preview = 'session'">预览旧版会话数据</button>
       <p>旧版会话表。当前版本创建 jfs_session2，读取已有数据库时也支持旧表。</p>
       <DataTable
         :headers="['字段', 'PostgreSQL 类型', '用途']"
@@ -172,6 +171,6 @@ const relations = computed(() =>
       表结构整理，默认表前缀为 jfs_。文件内容保存在对象存储。
     </p>
     <p v-if="volumeError" class="error">{{ volumeError }}</p>
-    <TablePreview v-if="preview" v-bind="preview" :volumes="pgVolumes" :volume="chosen" @close="preview = null" @volume="volume = $event" />
+    <TablePreview v-if="preview" :table="preview" :volumes="pgVolumes" :volume="chosen" @close="preview = null" @volume="volume = $event" />
   </div>
 </template>

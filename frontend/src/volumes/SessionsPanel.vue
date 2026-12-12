@@ -77,8 +77,9 @@ const { data: detail, error } = useResource(
 );
 function open(op) {
   const id = sid.value;
+  const target = op === "server-umount" ? detail.value.s : undefined;
   sid.value = null;
-  emit("action", op, { SID: Number(id) });
+  emit("action", op, { SID: Number(id) }, target);
 }
 </script>
 <template>

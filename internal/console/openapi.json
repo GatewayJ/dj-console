@@ -546,6 +546,7 @@
                   "type": "object",
                   "properties": {
                     "enabled": {"type": "boolean"},
+                    "sampledAt": {"type": "string", "format": "date-time", "description": "四项 Prometheus 指标查询使用的共同时间。"},
                     "values": {"type": "object", "additionalProperties": {"type": "number", "nullable": true}}
                   }
                 }
@@ -837,6 +838,7 @@
         "responses": {
           "200": {
             "description": "成功",
+            "headers": {"X-Next-Cursor": {"description": "有更多匹配记录时，传入下一页 before 参数的任务 ID。", "schema": {"type": "string"}}},
             "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Job"}}}}
           },
           "400": {"$ref": "#/components/responses/E400"},
@@ -941,6 +943,7 @@
         "properties": {
           "ID": {"type": "string"},
           "Volume": {"type": "string"},
+          "BackupStorage": {"type": "string", "description": "成功的备份中记录的对象存储类型，仅 s3 支持恢复到新服务。"},
           "TargetVolume": {"type": "string"},
           "Actor": {"type": "string"},
           "Action": {"type": "string"},

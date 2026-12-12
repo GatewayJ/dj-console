@@ -16,8 +16,9 @@ import (
 )
 
 type performance struct {
-	Enabled bool                `json:"enabled"`
-	Values  map[string]*float64 `json:"values,omitempty"`
+	Enabled   bool                `json:"enabled"`
+	SampledAt time.Time           `json:"sampledAt,omitzero"`
+	Values    map[string]*float64 `json:"values,omitempty"`
 }
 
 func Snapshot(ctx context.Context, endpoint, volume string) (performance, error) {
@@ -29,6 +30,7 @@ func Snapshot(ctx context.Context, endpoint, volume string) (performance, error)
 	defer cancel()
 	filter := fmt.Sprintf(`{vol_name=%q}[5m]`, volume)
 	out.Values = map[string]*float64{}
+	out.SampledAt = time.Now().UTC()
 	for _, m := range []struct{ key, metric string }{
 		{"ops", "juicefs_fuse_ops_durations_histogram_seconds_count"},
 		{"read", "juicefs_fuse_read_size_bytes_sum"},
@@ -39,7 +41,7 @@ func Snapshot(ctx context.Context, endpoint, volume string) (performance, error)
 		if m.key == "p95" {
 			query = "histogram_quantile(0.95,sum by (le)(rate(" + m.metric + filter + "))) * 1000"
 		}
-		addr := strings.TrimRight(endpoint, "/") + "/api/v1/query?" + url.Values{"query": {query}}.Encode()
+		addr := strings.TrimRight(endpoint, "/") + "/api/v1/query?" + url.Values{"query": {query}, "time": {out.SampledAt.Format(time.RFC3339Nano)}}.Encode()
 		req, e := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
 		if e != nil {
 			return out, errors.New("Prometheus 地址无效")

@@ -15,28 +15,19 @@ import (
 	"juicefs-console/internal/jfsclient"
 )
 
-func (s *server) readBackupSetting(ctx context.Context, id string) (jfsclient.Setting, error) {
+func (s *server) readBackupSetting(id string) (jfsclient.Setting, error) {
 	file, err := s.artifact(id, ".bin", ".json.gz")
 	if err != nil {
 		return jfsclient.Setting{}, err
-	}
-	if filepath.Ext(file) == ".bin" {
-		dir, err := os.MkdirTemp(s.dir, "recovery-check-")
-		if err != nil {
-			return jfsclient.Setting{}, err
-		}
-		defer os.RemoveAll(dir)
-		p := filesystem.Profile{MetaURL: "badger://" + filepath.Join(dir, "meta")}
-		if _, err = s.loadBackup(ctx, p, id); err != nil {
-			return jfsclient.Setting{}, err
-		}
-		return s.runtime.MetadataSetting(ctx, p)
 	}
 	f, err := os.Open(file)
 	if err != nil {
 		return jfsclient.Setting{}, err
 	}
 	defer f.Close()
+	if filepath.Ext(file) == ".bin" {
+		return jfsclient.BinaryBackupSetting(f)
+	}
 	z, err := gzip.NewReader(f)
 	if err != nil {
 		return jfsclient.Setting{}, err
@@ -71,7 +62,7 @@ func (s *server) recoverVolume(ctx context.Context, p filesystem.Profile, a acti
 	if s.completedJobVolume(a.BackupID, "backup") != p.Name {
 		return "", errors.New("备份不属于该卷")
 	}
-	cfg, err := s.readBackupSetting(ctx, a.BackupID)
+	cfg, err := s.readBackupSetting(a.BackupID)
 	if err != nil {
 		return "", err
 	}

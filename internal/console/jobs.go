@@ -15,6 +15,7 @@ var errJobBusy = errors.New("该卷已有任务运行")
 
 type job struct {
 	TargetVolume                                   string `json:"TargetVolume,omitempty"`
+	BackupStorage                                  string `json:"BackupStorage,omitempty"`
 	ID, Volume, Actor, Action, Path, State, Detail string
 	Created, Finished                              int64
 }
@@ -63,6 +64,11 @@ func (s *server) runJob(p filesystem.Profile, j job, a action) {
 		if err != nil {
 			j.State = "failed"
 			detail = err.Error()
+		}
+		if err == nil && j.Action == "backup" {
+			if setting, readErr := s.readBackupSetting(j.ID); readErr == nil && setting.Name == j.Volume && setting.UUID != "" {
+				j.BackupStorage = setting.Storage
+			}
 		}
 		j.Detail = detail
 		j.Finished = time.Now().Unix()

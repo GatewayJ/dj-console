@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { api } from "../api.js";
 import { useResource } from "../useResource.js";
+import SecretField from "../components/SecretField.vue";
 import CopyButton from "../components/CopyButton.vue";
 import { cliTools, shellCommand } from "./cliTools.js";
 import { tabs } from "./labels.js";
@@ -99,7 +100,10 @@ const kind = ref("jfs");
             <dt>账号</dt>
             <dd>{{ service(cmd).Username }}</dd>
             <dt>密码</dt>
-            <dd>{{ service(cmd).Password }}</dd>
+            <dd :key="cmd">
+              <SecretField name="service-password" :model-value="service(cmd).Password" aria-label="访问服务密码" initially-hidden readonly />
+              <CopyButton label="复制服务密码" :text="service(cmd).Password" />
+            </dd>
           </dl>
           <button @click="emit('action', 'service-stop', { Kind: cmd })">
             停止服务
@@ -120,9 +124,9 @@ const kind = ref("jfs");
     </details>
     <details>
       <summary>生成终端命令</summary>
-      <p>
-        在已安装 djfs 的目标主机上执行。每行填写一个参数，元数据地址及密码可从「连接指南」取得。
-      </p>
+      <p>在已安装 djfs 的目标主机上执行，每行填写一个参数。</p>
+      <p v-if="cmd === 'mount'">Token 挂载使用 djfs 地址和 Token 文件。<button class="link" @click="emit('navigate', 'connection')">打开本卷 Token 挂载指南</button></p>
+      <p v-else-if="['format', 'destroy', 'fsck', 'gc', 'load', 'restore'].includes(cmd)">此管理命令需要原生元数据连接。请使用有权限的数据库账号，并核对目标卷。</p>
       <label>
         终端
         <select v-model="platform">

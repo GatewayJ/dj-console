@@ -1,6 +1,6 @@
 <script setup>
 import Skeleton from "../components/Skeleton.vue";
-import ReportButton from "./ReportButton.vue";
+import ReportDialog from "./ReportDialog.vue";
 import CopyButton from "../components/CopyButton.vue";
 import TruncatedText from "../components/TruncatedText.vue";
 import { computed, ref } from "vue";
@@ -33,6 +33,7 @@ function reset() {
   state.value = "";
   search();
 }
+const selected = ref(null);
 </script>
 <template>
   <div class="head"><h1>操作记录</h1><span class="muted">显示本次服务启动后的操作</span></div>
@@ -74,7 +75,7 @@ function reset() {
         }}</span>
       </td>
       <td class="audit-result">
-        <ReportButton :job="j" />
+        <button type="button" class="report-link" @click="selected = j">查看报告</button>
       </td>
     </DataTable>
     <div v-if="cursors.length || data?.length === 100" class="pagination">
@@ -90,4 +91,5 @@ function reset() {
       </button>
     </div>
   </section>
+  <ReportDialog v-if="selected" :selected="selected" @close="selected = null" />
 </template>

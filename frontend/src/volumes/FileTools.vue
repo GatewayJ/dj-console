@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from "vue";
 import { api, volumeURL } from "../api.js";
-import { fileTools, fileQueries, fieldNames, optionsFor } from "./fileTools.js";
+import { fileTools, fileQueries, fieldNames, fieldLimits, optionsFor } from "./fileTools.js";
 const props = defineProps({ volume: String, directory: String });
 const emit = defineEmits(["submitted", "close"]);
 const op = ref("stat"),
@@ -27,13 +27,16 @@ const values = reactive({
   AccessTime: "",
   ModifyTime: "",
 });
+const confirmRemoval = ref("");
+const removing = computed(() => ["unlink", "rmdir"].includes(op.value));
+watch([op, path], () => { confirmRemoval.value = ""; });
 const fields = computed(() => fileTools[op.value].slice(1));
-watch([op, path], () => {
+watch([op, path, values], () => {
   result.value = "";
   error.value = "";
 });
 async function submit() {
-  if (busy.value) return;
+  if (busy.value || (removing.value && confirmRemoval.value !== path.value)) return;
   error.value = "";
   result.value = "";
   busy.value = true;
@@ -66,6 +69,7 @@ async function submit() {
       卷内路径
       <input v-model="path" required :disabled="busy" />
     </label>
+    <fieldset class="file-options" :disabled="busy" v-if="fields.length">
     <template v-for="key in fields" :key="key">
       <label v-if="key === 'Data'">
         内容格式
@@ -99,19 +103,10 @@ async function submit() {
           v-model="values[key]"
         />
         <input
-          v-else-if="
-            [
-              'Depth',
-              'Entries',
-              'Threads',
-              'Length',
-              'Offset',
-              'UID',
-              'GID',
-            ].includes(key)
-          "
+          v-else-if="fieldLimits(op, key)"
           type="number"
-          min="0"
+          :min="fieldLimits(op, key)[0]"
+          :max="fieldLimits(op, key)[1]"
           step="1"
           required
           v-model="values[key]"
@@ -119,16 +114,25 @@ async function submit() {
         <input v-else required v-model="values[key]" />
       </label>
     </template>
+    </fieldset>
+    <label v-if="removing">输入完整路径确认删除
+      <input v-model="confirmRemoval" :placeholder="path" required :disabled="busy" autocomplete="off" />
+    </label>
+    <p v-if="op === 'range-read'">每次读取 1 至 8192 字节。</p>
     <p v-if="op === 'range-read' || op === 'xattr-get'">
       二进制内容以 Base64 显示。
     </p>
     <p v-if="op === 'truncate'">缩短长度会删除超出长度的内容。</p>
     <p v-if="op.startsWith('sdk-cache')">操作当前 Console 主机的 SDK 缓存。</p>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
-    <button class="primary" :disabled="busy">
+    <button :class="removing ? 'danger' : 'primary'" :disabled="busy || (removing && confirmRemoval !== path)">
       {{ fileQueries.has(op) ? "查询" : "提交任务" }}
     </button>
     <button type="button" @click="emit('close')">关闭</button>
     <pre v-if="result" aria-live="polite">{{ result }}</pre>
   </form>
 </template>
+
+<style scoped>
+.file-options { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+</style>

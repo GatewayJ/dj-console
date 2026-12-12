@@ -24,7 +24,10 @@ const rates = computed(() => {
 <template>
   <section class="panel">
     <h2>客户端性能 · 最近五分钟</h2>
-    <Metrics v-if="data.performance.enabled" :rows="rates" />
+    <template v-if="data.performance.enabled">
+      <Metrics :rows="rates" />
+      <p class="muted">查询时间 {{ stamp(data.performance.sampledAt) }} · 每分钟更新</p>
+    </template>
     <p v-else class="empty">
       {{
         data.performance.error ||
@@ -37,7 +40,8 @@ const rates = computed(() => {
   <p class="muted" v-else-if="monitor">元数据服务{{serviceStatus[monitor.Status]}}，当前没有可用的 RPC 指标。</p>
   <section class="panel">
     <h2>本次运行的最近 96 次容量采样</h2>
-    <DataTable
+    <p v-if="data.historyError" class="error" role="alert">{{ data.historyError }}</p>
+    <DataTable v-else
       :headers="['时间', '已用空间', '已用 inode', '挂载客户端']"
       :rows="data.points.map(([t, b, i, c]) => [stamp(t), bytes(b), i, c])"
       empty="每五分钟采样一次，访问卷概况也会更新采样"

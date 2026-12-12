@@ -10,6 +10,11 @@ async function request(method, path, data, signal) {
 
 export const api = {
   get: (path, signal) => request("GET", path, undefined, signal),
+  async getPage(path, signal) {
+    const response = await fetch(path, { signal });
+    const rows = await readResponse(response, path, "GET");
+    return { rows, next: response.headers.get("X-Next-Cursor") };
+  },
   post: (path, data, signal) => request("POST", path, data, signal),
   put: (path, data, signal) => request("PUT", path, data, signal),
   delete: (path) => request("DELETE", path),
@@ -20,11 +25,14 @@ async function readResponse(response, path, method) {
     window.dispatchEvent(new Event("session-expired"));
   }
   if (response.status === 204) return;
-  if (!response.headers.get("Content-Type")?.includes("application/json"))
-    throw new Error(`请求失败（HTTP ${response.status}）`);
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "请求失败");
-  return result;
+  const isJSON = response.headers.get("Content-Type")?.includes("application/json");
+  if (!response.ok || !isJSON) {
+    const body = isJSON ? await response.json().catch(() => null) : null;
+    const error = new Error(body?.error || `请求失败（HTTP ${response.status}）`);
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
 }
 
 export const volumeURL = (name) => "/api/volumes/" + encodeURIComponent(name);

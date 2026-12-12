@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api, volumeURL } from "../api.js";
 import { bytes } from "../format.js";
 import CopyButton from "../components/CopyButton.vue";
@@ -10,6 +10,8 @@ import SecretField from "../components/SecretField.vue";
 const props = defineProps({ data: Object, volume: String, direct: Boolean });
 const emit = defineEmits(["edit", "toggle-mode", "refresh"]);
 const index = ref(0);
+const showCommands = ref(false);
+watch(index, () => { showCommands.value = false; });
 const selected = computed(() => props.data.Targets?.[index.value]);
 const confirmation = ref("");
 const operation = ref(""), busy = ref(false), error = ref("");
@@ -23,7 +25,12 @@ const verification = {
   Windows: "Get-FileHash .\\djfs.exe -Algorithm SHA256",
 };
 const controller = new AbortController();
-onBeforeUnmount(() => controller.abort());
+let countRead;
+const currentCount = ref(null);
+onBeforeUnmount(() => {
+  controller.abort();
+  countRead?.abort();
+});
 
 async function checkBinary() {
   if (checking.value) return;
@@ -48,15 +55,30 @@ function downloadToken(token) {
   setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
-function confirmChange(action) {
+async function confirmChange(action) {
   if (busy.value) return;
+  countRead?.abort();
+  currentCount.value = null;
   error.value = "";
   confirmation.value = "";
   operation.value = action;
+  if (!action) return;
+  const read = new AbortController();
+  countRead = read;
+  try {
+    const guide = await api.get(volumeURL(props.volume) + "/mount-guide?mode=token", read.signal);
+    if (read.signal.aborted) return;
+    if (guide.UUID !== props.data.UUID || guide.RPCUnavailable)
+      throw new Error(guide.RPCUnavailable || "卷连接已变更，请刷新挂载指南。");
+    currentCount.value = guide.ActiveRPC;
+  } catch (err) {
+    if (!read.signal.aborted) error.value = err.message;
+  }
 }
 
 async function submitToken(action) {
   if (busy.value) return;
+  if (["rotate", "revoke"].includes(action) && (currentCount.value == null || confirmation.value !== props.volume)) return;
   busy.value = true;
   error.value = "";
   try {
@@ -98,7 +120,11 @@ async function submitToken(action) {
         <button v-if="data.CanEdit" :disabled="busy" @click="emit('edit')">编辑连接</button>
       </div>
     </div>
-    <template v-if="!direct">
+    <div v-if="data.GuideError">
+      <p class="error" role="alert">{{ data.GuideError }}</p>
+      <button @click="emit('refresh')">重新读取指南</button>
+    </div>
+    <template v-else-if="!direct">
       <p v-if="data.RPCUnavailable" class="error" role="alert">{{ data.RPCUnavailable }}</p>
       <template v-else>
         <dl class="mount-info">
@@ -215,12 +241,16 @@ async function submitToken(action) {
           <p class="muted">其他系统或架构可从<a href="https://github.com/GatewayJ/dj-console/releases">版本发布页</a>下载与当前 Console 版本匹配的 djfs。该版本尚未提供所需文件时，可在目标平台使用同版本源码执行 <code>make -j8 cli</code>。请将客户端安装到 PATH 中。</p>
         </div>
       </template>
+      <template v-if="direct && selected.Commands?.length">
+        <p>直连命令可能包含数据库、对象存储凭证。请在可信终端执行。</p>
+        <button :aria-pressed="showCommands" @click="showCommands = !showCommands">{{ showCommands ? "隐藏直连命令" : "显示直连命令" }}</button>
+      </template>
       <section class="guide-command" v-for="c in selected.Commands" :key="c.Title">
         <div class="bar">
           <h3>{{ c.Title }}</h3>
-          <CopyButton label="复制命令" :text="c.Text" />
+          <CopyButton :label="direct ? '复制直连命令（可能含凭证）' : '复制命令'" :text="c.Text" />
         </div>
-        <pre>{{ c.Text }}</pre>
+        <pre v-if="!direct || showCommands">{{ c.Text }}</pre>
       </section>
     </section>
   </section>
@@ -232,14 +262,17 @@ async function submitToken(action) {
     <p>卷 <strong>{{ volume }}</strong> 的旧 Token 将立即失效，正在使用它的 RPC 挂载会中断。已签发的 STS 临时凭证在到期前仍然有效。</p>
     <p v-if="operation === 'rotate'">请下载新 Token 文件，并在各客户端重新挂载。</p>
     <p v-else>重新签发 Token 后才能再次使用 Token 挂载。</p>
-    <label v-if="data.ActiveRPC" class="confirm-volume">
-      当前有 {{ data.ActiveRPC }} 个活跃 RPC 挂载。请输入卷名 {{ volume }} 确认中断连接
+    <p v-if="currentCount != null">刚读取到 {{ currentCount }} 个活跃 RPC 挂载。确认前新接入的挂载也会中断。</p>
+    <p v-else-if="!error">正在读取活跃挂载数量…</p>
+    <button v-else @click="confirmChange(operation)">重新读取挂载数量</button>
+    <label class="confirm-volume">
+      请输入卷名 {{ volume }} 确认中断连接
       <input v-model="confirmation" :disabled="busy" autocomplete="off" spellcheck="false" />
     </label>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <div class="actions confirm">
       <button :disabled="busy" @click="confirmChange('')">取消</button>
-      <button class="danger" :disabled="busy || (!!data.ActiveRPC && confirmation !== volume)" @click="submitToken(operation)">
+      <button class="danger" :disabled="busy || currentCount == null || confirmation !== volume" @click="submitToken(operation)">
         {{ busy ? "正在处理…" : operation === "revoke" ? "确认撤销" : "确认重新签发" }}
       </button>
     </div>

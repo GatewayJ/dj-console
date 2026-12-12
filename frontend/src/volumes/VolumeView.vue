@@ -27,24 +27,24 @@ const emit = defineEmits([
   "submitted",
   "navigate",
 ]);
-const jobs = ["jobs", "backups"];
+const cursors = ref([]);
 const directGuide = ref(false);
-watch(() => [props.name, props.tab], () => { directGuide.value = false; });
+watch(() => [props.name, props.tab], () => { directGuide.value = false; cursors.value = []; });
 const { data, error, pending, refresh } = useResource(
-  () => [props.name, props.tab, props.directory, props.offset, directGuide.value],
-  async ([name, tab, path, offset, direct], signal) => {
+  () => [props.name, props.tab, props.directory, props.offset, directGuide.value, cursors.value.at(-1)],
+  async ([name, tab, path, offset, direct, before], signal) => {
     const root = volumeURL(name);
     const read = (suffix) => api.get(root + suffix, signal);
-    const readJobs = (group) =>
-      api.get(
-        "/api/jobs?" +
-          new URLSearchParams(
-            group ? { volume: name, group } : { volume: name },
-          ),
-        signal,
-      );
+    const readJobs = (group) => {
+      const params = new URLSearchParams({ volume: name });
+      if (group) params.set("group", group);
+      if (before) params.set("before", before);
+      const url = "/api/jobs?" + params;
+      if (group === "changes" || group === "backups") return api.getPage(url, signal);
+      return api.get(url, signal);
+    };
     if (["changes", "maintenance", "quotas"].includes(tab)) {
-      const [rows, content] = await Promise.all([
+      const [jobs, content] = await Promise.all([
         readJobs(tab === "changes" ? "changes" : "latest"),
         tab === "maintenance"
           ? read("/connection")
@@ -60,9 +60,9 @@ const { data, error, pending, refresh } = useResource(
       } catch (err) {
         featureError = err.message;
       }
-      return { rows, features, featureError, content };
+      return { ...(Array.isArray(jobs) ? { rows: jobs } : jobs), features, featureError, content };
     }
-    if (jobs.includes(tab)) return readJobs(tab === "jobs" ? "" : tab);
+    if (tab === "jobs" || tab === "backups") return readJobs(tab === "jobs" ? "" : tab);
     if (tab === "cli") {
       const [catalog, services, connection, volumes] = await Promise.all([
         api.get("/api/cli", signal),
@@ -74,13 +74,24 @@ const { data, error, pending, refresh } = useResource(
     }
     if (tab === "browse")
       return read("/browse?" + new URLSearchParams({ path, offset }));
-    if (tab === "connection") return read(direct ? "/mount-guide?mode=direct" : "/mount-guide?mode=token");
+    if (tab === "connection") {
+      try {
+        return await read(direct ? "/mount-guide?mode=direct" : "/mount-guide?mode=token");
+      } catch (err) {
+        if (signal.aborted) throw err;
+        const connection = await read("/connection");
+        return { GuideError: err.message, CanEdit: connection.canEdit };
+      }
+    }
     if (tab === "history") {
-      const [points, performance] = await Promise.all([
-        read("/history"),
+      const [history, performance] = await Promise.all([
+        read("/history").then(
+          points => ({ points }),
+          error => ({ points: [], historyError: error.message }),
+        ),
         read("/performance").catch((e) => ({ error: e.message })),
       ]);
-      return { points, performance };
+      return { ...history, performance };
     }
     return read(
       {
@@ -89,11 +100,13 @@ const { data, error, pending, refresh } = useResource(
       }[tab],
     );
   },
-  (result) =>
+  (result) => props.tab === "history" ? 60_000 :
     (result?.rows ?? (Array.isArray(result) ? result : [])).some(
       (j) => j.State === "running",
     ),
+  () => props.tab === "sessions",
 );
+defineExpose({ refresh });
 function action(...args) {
   emit("action", ...args);
 }
@@ -101,7 +114,7 @@ function action(...args) {
 <template>
   <div id="view" :aria-busy="pending || undefined">
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <Skeleton v-else-if="pending" />
+    <Skeleton v-else-if="pending && !data" />
     <p v-if="data?.featureError" class="error" role="alert">
       {{ data.featureError }}
     </p>
@@ -163,6 +176,10 @@ function action(...args) {
         v-else
         :data="data.rows ?? data"
         :features="data.features"
+        :page="cursors.length + 1"
+        :next="data.next"
+        @previous="cursors.pop()"
+        @next="cursors.push(data.next)"
         :tab="tab"
         @action="action"
       />

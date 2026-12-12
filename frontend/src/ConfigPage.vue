@@ -4,7 +4,7 @@ import { jsonProblem } from "./jsonEditor.js";
 import { notify } from "./components/feedback.js";
 import CopyButton from "./components/CopyButton.vue";
 import Skeleton from "./components/Skeleton.vue";
-import { ref, computed, onMounted } from "vue";
+import { ref, computed, onActivated } from "vue";
 import { api } from "./api.js";
 const environment = [
   ["DJFS_READ_LISTEN", "192.0.2.10:19121", "HTTPS 读取地址与端口"],
@@ -16,6 +16,7 @@ const emit = defineEmits(["reauth"]);
 const file = ref(null),
   message = ref(""),
   error = ref(""),
+  readError = ref(""),
   busy = ref(false);
 const text = computed({
   get: () => draft.value?.text ?? file.value?.text ?? "",
@@ -32,33 +33,48 @@ const text = computed({
   },
 });
 const problem = computed(() => jsonProblem(text.value));
+let readGeneration = 0;
 async function load() {
-  file.value = await api.get("/api/config");
+  const generation = ++readGeneration;
+  readError.value = "";
+  try {
+    const current = await api.get("/api/config");
+    if (generation === readGeneration) file.value = current;
+  } catch (err) {
+    if (generation === readGeneration) readError.value = err.message;
+  }
 }
-onMounted(() => load().catch((e) => (error.value = e.message)));
+onActivated(() => { if (!busy.value) load(); });
 async function apply(save) {
   if (
-    busy.value || (save && (!draft.value || problem.value)) ||
+    busy.value || (save && (readError.value || !draft.value || problem.value)) ||
     (!save &&
       draft.value &&
       !window.confirm("从磁盘重新加载并放弃此处未保存的编辑？"))
   )
     return;
+  readGeneration++;
   busy.value = true;
   message.value = "正在验证配置…";
   error.value = "";
   try {
+    const submitted = draft.value;
     const result = save
-      ? await api.put("/api/config", { Revision: draft.value.revision, Text: text.value })
+      ? await api.put("/api/config", { Revision: submitted.revision, Text: submitted.text })
       : await api.post("/api/config/reload", {});
-    draft.value = null;
+    if (save) {
+      file.value = { ...file.value, text: submitted.text, revision: result.revision, activeRevision: result.revision };
+    } else {
+      file.value = null;
+    }
+    if (draft.value === submitted) draft.value = null;
+    message.value = save ? "配置已保存并生效。" : "已加载磁盘配置。";
     notify(save ? "配置更新成功" : "重新加载成功");
     if (result.reauth) {
       emit("reauth");
       return;
     }
     await load();
-    message.value = save ? "配置已保存并生效。" : "已加载磁盘配置。";
   } catch (err) {
     message.value = "";
     notify("配置更新失败，请检查页面提示。", true);
@@ -77,10 +93,11 @@ async function apply(save) {
           <h2>部署配置</h2>
           <code>{{ file.path }}</code>
         </div>
-        <span class="config-state" :class="{ 'needs-save': draft || file.activeRevision !== file.revision }" role="status">
+        <span class="config-state" :class="{ 'needs-save': draft || readError || file.activeRevision !== file.revision }" role="status">
           {{
             draft
               ? "有未保存的编辑"
+              : readError ? "等待重新读取"
               : file.activeRevision === file.revision
                 ? "配置已生效"
                 : "磁盘配置待加载"
@@ -125,13 +142,13 @@ async function apply(save) {
           </table>
         </div>
       </details>
-      <JsonEditor v-model="text" :busy="busy" :problem="problem" @save="apply(true)" />
+      <JsonEditor v-model="text" :busy="busy || !!readError" :problem="problem" @save="apply(true)" />
       <div class="bar">
         <div class="actions">
           <button
             id="save-config"
             class="primary"
-            :disabled="busy || !draft || !!problem"
+            :disabled="busy || !!readError || !draft || !!problem"
             @click="apply(true)"
           >
             保存并重新加载
@@ -146,7 +163,12 @@ async function apply(save) {
         此页面显示部署文件中的密码。修改网页登录账号或密码并保存后，需要重新登录。
       </p>
     </section>
-    <Skeleton v-else-if="!error" />
+    <Skeleton v-else-if="!readError" />
+    <div v-if="readError" role="alert">
+      <p v-if="!file && message">{{ message }}</p>
+      <p class="error">读取配置失败：{{ readError }}</p>
+      <button :disabled="busy" @click="load">重新读取配置</button>
+    </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
   </div>
 </template>

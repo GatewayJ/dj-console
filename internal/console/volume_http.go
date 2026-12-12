@@ -132,7 +132,7 @@ func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
 	seen := make(map[string]bool)
 	out := []job{}
 	s.mu.Lock()
-	for i := len(s.jobList) - 1; i >= 0 && (group == "latest" || len(out) < 100); i-- {
+	for i := len(s.jobList) - 1; i >= 0; i-- {
 		j := s.jobList[i]
 		if before != "" {
 			if before == j.ID {
@@ -161,6 +161,9 @@ func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			seen[j.Action] = true
+		} else if len(out) == 100 {
+			w.Header().Set("X-Next-Cursor", out[len(out)-1].ID)
+			break
 		}
 		out = append(out, j)
 	}

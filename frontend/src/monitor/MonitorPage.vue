@@ -13,13 +13,16 @@ import StoragePanel from "./StoragePanel.vue";
 import { useMonitoring } from "./useMonitoring.js";
 import { duration, metricTotal, number, channelLabel, serviceStatus } from "./metrics.js";
 
-const props = defineProps({ page: String });
+const props = defineProps({ page: String, selectedVolume: String });
 defineEmits(["select"]);
 const { data, busy, error, paused, refresh } = useMonitoring();
 const {data: volumes, error: volumeError, refresh: reloadVolumes} = useResource(
   () => props.page,
   (page, signal) => page === "overview" ? api.get("/api/volumes", signal) : null,
 );
+const guideVolume = computed(() => props.page === "overview"
+  ? volumes.value?.find(v => v.Name === props.selectedVolume)?.Name
+  : props.selectedVolume);
 const titles = { overview: "系统概览", metadata: "元数据服务", storage: "对象存储" };
 const md = computed(() => data.value?.Metadata);
 const mounts = computed(() => data.value?.Mounts);
@@ -93,16 +96,17 @@ function reload() {
             <a v-if="page === 'overview'" href="#metadata">查看连接池和 RPC 性能 →</a>
           </section>
           <section class="panel channel-panel">
-            <div class="bar"><h2>客户端读取通道</h2><span class="muted">挂载数</span></div>
+            <div class="bar"><h2>元数据读取通道</h2><span class="muted">挂载数</span></div>
             <div v-for="item in channels" :key="item.name" class="channel-item">
               <div>{{ item.name }}<strong>{{ item.count }}</strong></div>
               <progress :value="item.count" :max="mounts.Active + mounts.Recovering" :aria-label="item.name" />
             </div>
             <div v-if="!channels.length" class="empty">
               <Icon name="network" :size="24" /><p>当前没有 RPC 挂载</p>
-              <a href="#files">前往文件系统查看连接指南</a>
+              <button v-if="guideVolume" class="link" @click="$emit('select', guideVolume, 'connection')">查看 {{ guideVolume }} 的连接指南</button>
+              <a v-else href="#files">选择文件系统</a>
             </div>
-            <p class="note muted">按当前读取连接统计。写入、文件锁和 STS 仍经过 Console。</p>
+            <p class="note muted">元数据修改、文件锁和 STS 凭证请求经过 Console。客户端直接读写对象存储中的文件内容。</p>
           </section>
         </div>
         <template v-if="page === 'overview'">

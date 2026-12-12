@@ -1,24 +1,26 @@
-import { ref, shallowRef, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 
 // Cancel a previous read when its volume, route or page changes.
-export function useResource(source, load, poll = () => false) {
+export function useResource(source, load, poll = () => false, keepOnRefresh = () => false) {
   const data = shallowRef(null),
     error = ref(""),
+    errorStatus = ref(0),
     pending = ref(true),
     version = ref(0);
   const refresh = () => {
     version.value++;
   };
   watch(
-    [source, version],
-    async ([key], _, cleanup) => {
+    [computed(source), version],
+    async ([key], previous, cleanup) => {
       const controller = new AbortController();
       let timer;
       cleanup(() => {
         controller.abort();
         clearTimeout(timer);
       });
-      data.value = null;
+      if (key !== previous[0] || !keepOnRefresh()) data.value = null;
+      errorStatus.value = 0;
       error.value = "";
       pending.value = true;
       async function read() {
@@ -26,9 +28,13 @@ export function useResource(source, load, poll = () => false) {
           const result = await load(key, controller.signal);
           if (controller.signal.aborted) return;
           data.value = result;
-          if (poll(result)) timer = setTimeout(read, 1500);
+          const delay = poll(result);
+          if (delay) timer = setTimeout(read, delay === true ? 1500 : delay);
         } catch (err) {
-          if (!controller.signal.aborted) error.value = err.message;
+          if (!controller.signal.aborted) {
+            error.value = err.message;
+            errorStatus.value = err.status || 0;
+          }
         } finally {
           if (!controller.signal.aborted) pending.value = false;
         }
@@ -37,5 +43,5 @@ export function useResource(source, load, poll = () => false) {
     },
     { immediate: true },
   );
-  return { data, error, pending, refresh };
+  return { data, error, errorStatus, pending, refresh };
 }

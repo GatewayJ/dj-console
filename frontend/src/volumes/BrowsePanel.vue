@@ -4,6 +4,7 @@ import { ref, computed } from "vue";
 import { api, volumeURL, filesURL, upload } from "../api.js";
 import { bytes, stamp } from "../format.js";
 import { useResource } from "../useResource.js";
+import { activeUploads } from "../components/feedback.js";
 import CopyButton from "../components/CopyButton.vue";
 import TruncatedText from "../components/TruncatedText.vue";
 import DataTable from "../components/DataTable.vue";
@@ -28,6 +29,7 @@ const files = computed(() => {
   const term = query.value.trim().toLowerCase();
   return (props.data.entries ?? []).filter(entry => entry.Name.toLowerCase().includes(term));
 });
+const uploading = ref(false);
 const modal = ref(""),
   entry = ref(null);
 const fullPath = (name) =>
@@ -58,13 +60,16 @@ const fields = [
   },
 ];
 async function saveFile(values) {
-  await upload(
-    props.volume,
-    props.directory,
-    values.file,
-    values.replace === "yes",
-  );
-  emit("refresh");
+  activeUploads.value++;
+  try {
+    await upload(props.volume, props.directory, values.file, values.replace === "yes");
+    emit("refresh");
+    return "已上传文件 " + values.file.name;
+  } catch (err) {
+    throw new Error("上传 " + values.file.name + " 失败：" + err.message);
+  } finally {
+    activeUploads.value--;
+  }
 }
 const { data: detail, error } = useResource(
   () => modal.value,
@@ -176,7 +181,7 @@ const { data: detail, error } = useResource(
               ? 'POSIX ACL'
               : '上传到 ' + directory
     "
-    @close="modal = ''"
+    @close="!uploading && (modal = '')"
   >
     <FileTools
       @close="modal = ''"
@@ -193,6 +198,8 @@ const { data: detail, error } = useResource(
       :fields="fields"
       :submit="saveFile"
       submit-label="上传"
+      busy-label="正在上传…"
+      @busy="uploading = $event"
       @close="modal = ''"
     />
     <template v-else>

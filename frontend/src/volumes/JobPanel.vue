@@ -1,11 +1,12 @@
 <script setup>
-import ReportButton from "./ReportButton.vue";
+import { ref } from "vue";
+import ReportDialog from "./ReportDialog.vue";
 import FeatureState from "./FeatureState.vue";
 import DataTable from "../components/DataTable.vue";
 import { ops, states } from "./labels.js";
 import { stamp } from "../format.js";
-defineProps({ data: Array, tab: String, features: Object });
-defineEmits(["action"]);
+defineProps({ data: Array, tab: String, features: Object, page: Number, next: String });
+defineEmits(["action", "previous", "next"]);
 const titles = {
   jobs: "最近 100 条操作",
   backups: "元数据备份",
@@ -16,6 +17,7 @@ const headers = {
   backups: ["提交时间", "操作", "状态", "结果"],
   changes: ["操作", "执行时间", "状态", "输出"],
 };
+const selected = ref(null);
 </script>
 <template>
   <section class="panel">
@@ -54,6 +56,7 @@ const headers = {
     </button>
     <DataTable
       :headers="headers[tab]"
+      row-key="ID"
       :rows="data"
       :empty="
         tab === 'changes'
@@ -83,7 +86,7 @@ const headers = {
         </span>
       </td>
       <td>
-        <ReportButton :job="j" />
+        <button type="button" class="report-link" @click="selected = j">查看报告</button>
         <div
           v-if="j.State === 'succeeded' && j.Action === 'backup'"
           class="actions"
@@ -95,11 +98,14 @@ const headers = {
             {{ tab === "jobs" ? "验证备份" : "验证" }}
           </button>
           <button
-            v-if="tab === 'backups'"
+            v-if="tab === 'backups' && j.BackupStorage === 's3'"
             @click="$emit('action', 'recover', { BackupID: j.ID })"
           >
             恢复到新服务
           </button>
+          <small v-else-if="tab === 'backups'">
+            {{ j.BackupStorage ? '此备份使用 ' + j.BackupStorage + '，恢复到新服务仅支持 S3。' : '未能确认此备份的存储类型，可下载或验证备份。' }}
+          </small>
         </div>
         <a
           v-if="j.State === 'succeeded' && j.Action === 'debug'"
@@ -110,5 +116,11 @@ const headers = {
         </a>
       </td>
     </DataTable>
+    <div v-if="page > 1 || next" class="pagination">
+      <span>第 {{ page }} 页</span>
+      <button :disabled="page <= 1" @click="$emit('previous')">上一页</button>
+      <button :disabled="!next" @click="$emit('next')">下一页</button>
+    </div>
   </section>
+  <ReportDialog v-if="selected" :selected="selected" @close="selected = null" />
 </template>

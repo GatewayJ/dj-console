@@ -57,7 +57,8 @@ type server struct {
 func Serve() error {
 	importDir := flag.String("import-state", "", "import legacy volume registrations into an empty catalog and exit")
 	listen := flag.String("listen", "127.0.0.1:19120", "HTTP listen address")
-	cli := flag.String("juicefs", "", "JuiceFS Community CLI path")
+	cli := flag.String("djfs", "", "paired djfs CLI path")
+	flag.StringVar(cli, "juicefs", "", "alias for -djfs")
 	config := flag.String("config", "console.json", "deployment configuration file")
 	cert := flag.String("tls-cert", "", "TLS certificate")
 	key := flag.String("tls-key", "", "TLS private key")

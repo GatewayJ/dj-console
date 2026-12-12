@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -26,7 +27,7 @@ def prepare(build, go, env):
     for directory, _, _ in os.walk(build):
         path = Path(directory)
         path.chmod(path.stat().st_mode | 0o700)
-    for name in ("upstream.patch", "session.patch"):
+    for name in ("upstream.patch", "session.patch", "cli.patch"):
         subprocess.run(["patch", "-s", "-p1", "-i", ROOT / name], cwd=build, check=True)
     shutil.copytree(ROOT / "_overlay", build, dirs_exist_ok=True)
     generate(build)
@@ -37,11 +38,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--go", default="go")
     parser.add_argument("--tags", default="")
+    parser.add_argument("--version", default=os.getenv("DJFS_VERSION"), help="release version reported by the CLI")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--output", type=Path)
     action.add_argument("--test", action="store_true")
     action.add_argument("--scale-client", type=Path)
     args = parser.parse_args()
+    if args.version and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./+_-]{0,98}", args.version):
+        parser.error("version must be a release identifier of at most 99 characters")
     env = {**os.environ, "GOWORK": "off"}
     target = args.output or args.scale_client
     output = target.resolve() if target else None
@@ -51,18 +55,24 @@ def main():
     with tempfile.TemporaryDirectory(prefix="djfs-build-", dir=output.parent if output else None) as temp:
         build = Path(temp) / "src"
         prepare(build, args.go, env)
+        target_os = subprocess.check_output([args.go, "env", "GOOS"], env=env, text=True).strip()
+        if target_os == "windows":
+            headers = (build / "hack" / "winfsp_headers").as_posix()
+            env["CGO_CPPFLAGS"] = f'{env.get("CGO_CPPFLAGS", "")} "-I{headers}"'.strip()
         flags = ["-trimpath", "-tags", args.tags]
+        if args.version:
+            flags.extend(["-ldflags", "-X github.com/juicedata/juicefs/cmd.djfsRelease=" + args.version])
         if args.test:
-            packages = ["./pkg/meta"]
+            packages = ["./cmd", "./pkg/meta"]
             if sys.platform.startswith("linux") or sys.platform == "darwin":
                 packages.append("./pkg/fuse")
-            subprocess.run([args.go, "test", *flags, "-run", "^TestDJFS", *packages], cwd=build, env=env, check=True)
+            subprocess.run([args.go, "test", *flags, "-run", "^(TestDJFS|TestHandleSysMountArgs$)", *packages], cwd=build, env=env, check=True)
         else:
-            product = Path(temp) / "juicefs"
+            product = Path(temp) / "djfs"
             if args.scale_client:
                 command = [args.go, "test", "-c", *flags, "-o", product, "./pkg/fuse"]
             else:
-                command = [args.go, "build", *flags, "-o", product, "."]
+                command = [args.go, "build", *flags, "-o", product, "./cmd/djfs"]
             subprocess.run(command, cwd=build, env=env, check=True)
             os.replace(product, output)
 

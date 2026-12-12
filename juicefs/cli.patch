@@ -1,0 +1,360 @@
+--- a/cmd/main.go
++++ b/cmd/main.go
+@@ -37,7 +37,7 @@
+ 	"go.uber.org/automaxprocs/maxprocs"
+ )
+ 
+-var logger = utils.GetLogger("juicefs")
++var logger = utils.GetLogger("djfs")
+ var debugAgent string
+ var debugAgentOnce sync.Once
+ 
+@@ -48,10 +48,30 @@
+ 		Name: "version", Aliases: []string{"V"},
+ 		Usage: "print version only",
+ 	}
++	app := newDJFSApp()
++
++	if calledViaMount(args) {
++		var err error
++		args, err = handleSysMountArgs(args)
++		if err != nil {
++			return err
++		}
++		if len(args) < 1 {
++			args = []string{app.Name, "mount", "--help"}
++		}
++	}
++	err := app.Run(reorderOptions(app, args))
++	if errno, ok := err.(syscall.Errno); ok && errno == 0 {
++		err = nil
++	}
++	return err
++}
++
++func newDJFSApp() *cli.App {
+ 	app := &cli.App{
+-		Name:                 "juicefs",
+-		Usage:                "A POSIX file system built on Redis and object storage.",
+-		Version:              version.Version(),
++		Name:                 "djfs",
++		Usage:                "Mount and manage JuiceFS volumes with the djfs client.",
++		Version:              djfsRelease,
+ 		Copyright:            "Apache License 2.0",
+ 		HideHelpCommand:      true,
+ 		EnableBashCompletion: true,
+@@ -94,28 +114,18 @@
+ 		app.Commands = append(app.Commands, cmdPrintSID())
+ 	}
+ 
+-	if calledViaMount(args) {
+-		var err error
+-		args, err = handleSysMountArgs(args)
+-		if err != nil {
+-			return err
+-		}
+-		if len(args) < 1 {
+-			args = []string{"mount", "--help"}
+-		}
+-	}
+-	err := app.Run(reorderOptions(app, args))
+-	if errno, ok := err.(syscall.Errno); ok && errno == 0 {
+-		err = nil
+-	}
+-	return err
++	// Use the paired executable name in the upstream command examples.
++	for _, command := range app.Commands {
++		command.Description = strings.ReplaceAll(command.Description, "juicefs ", "djfs ")
++	}
++	return app
+ }
+ 
+ func calledViaMount(args []string) bool {
+ 	if os.Getenv("CALL_VIA_MOUNT") != "" {
+ 		return true
+ 	}
+-	if strings.HasSuffix(args[0], "/mount.juicefs") {
++	if strings.HasSuffix(args[0], "/mount.djfs") || strings.HasSuffix(args[0], "/mount.juicefs") {
+ 		os.Setenv("CALL_VIA_MOUNT", "1")
+ 		return true
+ 	}
+@@ -128,7 +138,7 @@
+ 		"entrycacheto":    "entry-cache",
+ 		"direntrycacheto": "dir-entry-cache",
+ 	}
+-	newArgs := []string{"juicefs", "mount", "-d"}
++	newArgs := []string{"djfs", "mount", "-d"}
+ 	if len(args) < 3 {
+ 		return nil, nil
+ 	}
+@@ -278,11 +288,11 @@
+ func setup0(c *cli.Context, min, max int) {
+ 	if c.NArg() < min {
+ 		fmt.Printf("ERROR: This command requires at least %d arguments\n", min)
+-		fmt.Printf("USAGE:\n   juicefs %s [command options] %s\n", c.Command.Name, c.Command.ArgsUsage)
++		fmt.Printf("USAGE:\n   %s %s [command options] %s\n", c.App.Name, c.Command.Name, c.Command.ArgsUsage)
+ 		os.Exit(1)
+ 	} else if max > 0 && c.NArg() > max {
+ 		fmt.Printf("ERROR: This command accept at most %d arguments but got %+v\n", max, c.Args().Slice())
+-		fmt.Printf("USAGE:\n   juicefs %s [command options] %s\n", c.Command.Name, c.Command.ArgsUsage)
++		fmt.Printf("USAGE:\n   %s %s [command options] %s\n", c.App.Name, c.Command.Name, c.Command.ArgsUsage)
+ 		logger.Exit(1)
+ 	}
+ 
+--- a/cmd/main_test.go
++++ b/cmd/main_test.go
+@@ -70,32 +70,32 @@
+ 	}{
+ 		{
+ 			[]string{"/mount.juicefs", "memkv://", "/jfs", "-o", "no-usage-report"},
+-			"juicefs mount -d --no-usage-report memkv:// /jfs",
++			"djfs mount -d --no-usage-report memkv:// /jfs",
+ 			false,
+ 		},
+ 		{
+ 			[]string{"/mount.juicefs", "memkv://", "/jfs", "-o", "no-usage-report=true"},
+-			"juicefs mount -d --no-usage-report=true memkv:// /jfs",
++			"djfs mount -d --no-usage-report=true memkv:// /jfs",
+ 			false,
+ 		},
+ 		{
+ 			[]string{"/mount.juicefs", "memkv://", "/jfs", "-o", "cache-size=204800"},
+-			"juicefs mount -d --cache-size=204800 memkv:// /jfs",
++			"djfs mount -d --cache-size=204800 memkv:// /jfs",
+ 			false,
+ 		},
+ 		{
+ 			[]string{"/mount.juicefs", "memkv://", "/jfs", "-o", "verbose"},
+-			"juicefs mount -d --verbose memkv:// /jfs",
++			"djfs mount -d --verbose memkv:// /jfs",
+ 			false,
+ 		},
+ 		{
+ 			[]string{"/mount.juicefs", "memkv://", "/jfs", "-o", "debug"},
+-			"juicefs mount -d --debug -o debug memkv:// /jfs",
++			"djfs mount -d --debug -o debug memkv:// /jfs",
+ 			false,
+ 		},
+ 		{
+ 			[]string{"/mount.juicefs", "memkv://", "/jfs", "-o", "cache-size=204800,no-usage-report=false,free-space-ratio=0.5,cache-dir=/data/juicfs,metrics=0.0.0.0:9567"},
+-			"juicefs mount -d --cache-size=204800 --no-usage-report=false --free-space-ratio=0.5 --cache-dir=/data/juicfs --metrics=0.0.0.0:9567 memkv:// /jfs",
++			"djfs mount -d --cache-size=204800 --no-usage-report=false --free-space-ratio=0.5 --cache-dir=/data/juicfs --metrics=0.0.0.0:9567 memkv:// /jfs",
+ 			false,
+ 		},
+ 		{
+--- a/cmd/mount.go
++++ b/cmd/mount.go
+@@ -60,6 +60,9 @@
+ Mount the target volume at the mount point.
+ 
+ Examples:
++# Mount with a volume token
++$ djfs mount --token-file ./volume.token djfs://console.example.com/volume /mnt/jfs
++
+ # Mount in foreground
+ $ juicefs mount redis://localhost /mnt/jfs
+ 
+@@ -608,7 +611,7 @@
+ 			} else {
+ 				var e1, e2 error
+ 				if e1 = tryToInstallMountExec(); e1 != nil {
+-					logger.Warnf("failed to create /sbin/mount.juicefs: %s", e1)
++					logger.Warnf("failed to create /sbin/mount.djfs: %s", e1)
+ 				}
+ 				if e2 = updateFstab(c); e2 != nil {
+ 					logger.Warnf("failed to update fstab: %s", e2)
+@@ -739,6 +742,6 @@
+ 	}
+ 	err = metaCli.CloseSession()
+ 	object.Shutdown(blob)
+-	logger.Infof("The juicefs mount process exit successfully, mountpoint: %q", metaConf.MountPoint)
++	logger.Infof("The djfs mount process exited successfully, mountpoint: %q", metaConf.MountPoint)
+ 	return err
+ }
+--- a/cmd/mount_unix.go
++++ b/cmd/mount_unix.go
+@@ -489,7 +489,7 @@
+ 	if runtime.GOOS == "linux" {
+ 		selfFlags = append(selfFlags, &cli.BoolFlag{
+ 			Name:  "update-fstab",
+-			Usage: "add / update entry in /etc/fstab, will create a symlink from /sbin/mount.juicefs to JuiceFS executable if not existing",
++			Usage: "add / update entry in /etc/fstab, will create a symlink from /sbin/mount.djfs to the djfs executable if not existing",
+ 		})
+ 		selfFlags = append(selfFlags, &cli.BoolFlag{
+ 			Name:  "disable-transparent-hugepage",
+@@ -827,7 +827,7 @@
+ 	for scanner.Scan() {
+ 		line := scanner.Text()
+ 		fields := strings.Fields(line)
+-		if len(fields) >= 6 && fields[2] == "juicefs" && fields[0] == addr && fields[1] == mp {
++		if len(fields) >= 6 && (fields[2] == "djfs" || fields[2] == "juicefs") && fields[0] == addr && fields[1] == mp {
+ 			entryIndex = len(lines)
+ 		}
+ 		lines = append(lines, line)
+@@ -836,7 +836,7 @@
+ 		return err
+ 	}
+ 	opts := tellFstabOptions(c)
+-	entry := fmt.Sprintf("%s  %s  juicefs  %s  0 0", addr, mp, opts)
++	entry := fmt.Sprintf("%s  %s  djfs  %s  0 0", addr, mp, opts)
+ 	if entryIndex >= 0 {
+ 		if entry == lines[entryIndex] {
+ 			return nil
+@@ -859,14 +859,14 @@
+ }
+ 
+ func tryToInstallMountExec() error {
+-	if _, err := os.Stat("/sbin/mount.juicefs"); err == nil {
++	if _, err := os.Stat("/sbin/mount.djfs"); err == nil {
+ 		return nil
+ 	}
+ 	src, err := os.Executable()
+ 	if err != nil {
+ 		return err
+ 	}
+-	return os.Symlink(src, "/sbin/mount.juicefs")
++	return os.Symlink(src, "/sbin/mount.djfs")
+ }
+ 
+ func fixCacheDirs(c *cli.Context) {
+--- a/cmd/umount.go
++++ b/cmd/umount.go
+@@ -85,7 +85,7 @@
+ 			_ = os.Mkdir(filepath.Join(mp, ".UMOUNTIT"), 0777)
+ 			return nil
+ 		} else {
+-			cmd = exec.Command("taskkill", "/IM", "juicefs.exe", "/F")
++			cmd = exec.Command("taskkill", "/IM", "djfs.exe", "/F")
+ 		}
+ 	default:
+ 		return fmt.Errorf("OS %s is not supported", runtime.GOOS)
+--- a/cmd/changelog.go
++++ b/cmd/changelog.go
+@@ -60,7 +60,7 @@
+ 	if format, err := m.Load(true); err != nil {
+ 		return err
+ 	} else if !format.ChangeLog {
+-		return fmt.Errorf("changelog is not enabled, use `juicefs config %s --changelog` to enable it", metaUri)
++		return fmt.Errorf("changelog is not enabled, use `djfs config %s --changelog` to enable it", metaUri)
+ 	}
+ 
+ 	last := ctx.Int64("from")
+--- a/cmd/quota.go
++++ b/cmd/quota.go
+@@ -240,11 +240,11 @@
+ 	for _, p := range keys {
+ 		q := qs[p]
+ 		if q.UsedSpace < 0 {
+-			logger.Warnf("Used space of %s is negative (%d), please run `juicefs quota check` to fix it", p, q.UsedSpace)
++			logger.Warnf("Used space of %s is negative (%d), please run `djfs quota check` to fix it", p, q.UsedSpace)
+ 			q.UsedSpace = 0
+ 		}
+ 		if q.UsedInodes < 0 {
+-			logger.Warnf("Used inodes of %s is negative (%d), please run `juicefs quota check` to fix it", p, q.UsedInodes)
++			logger.Warnf("Used inodes of %s is negative (%d), please run `djfs quota check` to fix it", p, q.UsedInodes)
+ 			q.UsedInodes = 0
+ 		}
+ 		used := humanize.IBytes(uint64(q.UsedSpace))
+--- a/cmd/mount_windows.go
++++ b/cmd/mount_windows.go
+@@ -112,7 +112,7 @@
+ 		},
+ 		&cli.BoolFlag{
+ 			Name:  "report-case",
+-			Usage: "If set, juicefs will report the correct case of a file path for a case-insensitive filesystem. (May incur a performance lost)",
++			Usage: "If set, djfs will report the correct case of a file path for a case-insensitive filesystem. (May incur a performance lost)",
+ 		},
+ 		&cli.BoolFlag{
+ 			Name:  "admin-as-root",
+--- a/pkg/winfsp/winfs.go
++++ b/pkg/winfsp/winfs.go
+@@ -44,7 +44,7 @@
+ 	"github.com/urfave/cli/v2"
+ )
+ 
+-var logger = utils.GetLogger("juicefs")
++var logger = utils.GetLogger("djfs")
+ 
+ const invalidFileHandle = uint64(0xffffffffffffffff)
+ 
+@@ -1044,7 +1044,7 @@
+ 	if volAlias == "" {
+ 		volAlias = conf.Format.Name
+ 	} else {
+-		// alias maybe juicefs-alias\alias when mounting by the net use command, we need the last part
++		// alias maybe djfs-alias\alias when mounting by the net use command, we need the last part
+ 		parts := strings.Split(volAlias, `\`)
+ 		if len(parts) > 1 {
+ 			volAlias = parts[len(parts)-1]
+@@ -1085,7 +1085,7 @@
+ 	host := fuse.NewFileSystemHost(&jfs)
+ 	jfs.host = host
+ 	var options = "volname=" + volAlias
+-	svrName := fmt.Sprintf("juicefs-%s", volAlias)
++	svrName := fmt.Sprintf("djfs-%s", volAlias)
+ 	options += fmt.Sprintf(",ExactFileSystemName=%s,ThreadCount=%d", svrName, threadsCount)
+ 	options += fmt.Sprintf(",DirInfoTimeout=%d,VolumeInfoTimeout=1000,KeepFileCache", int(conf.DirEntryTimeout.Seconds()*1000))
+ 	options += fmt.Sprintf(",FileInfoTimeout=%d", int(conf.EntryTimeout.Seconds()*1000))
+@@ -1190,7 +1190,7 @@
+ 		return nil
+ 	}
+ 
+-	return fmt.Errorf("juicefs mount command exit with error, please check the log for details")
++	return fmt.Errorf("djfs mount command exit with error, please check the log for details")
+ }
+ 
+ const winfspSecurityDescriptor = "D:P(A;;RPWPLC;;;WD)"
+@@ -1359,7 +1359,7 @@
+ 
+ 	asNetworkDrive := !ctx.Bool("as-local-volume")
+ 
+-	logger.Infof("Mounting juicefs as Windows system service. This may require elevated privileges. (Network drive: %v)", asNetworkDrive)
++	logger.Infof("Mounting djfs as Windows system service. This may require elevated privileges. (Network drive: %v)", asNetworkDrive)
+ 
+ 	// reconstruct command line from flags
+ 	for _, flag := range ctx.Command.Flags {
+@@ -1429,11 +1429,11 @@
+ 		cmds = append(cmds, "--cache-dir", "\""+defaultCacheDir+"\"")
+ 	}
+ 
+-	logger.Debug("Command line for juicefs service: ", strings.Join(cmds, " "))
++	logger.Debug("Command line for djfs service: ", strings.Join(cmds, " "))
+ 
+ 	cmdLine := strings.Join(cmds, " ")
+ 
+-	winfspServiceName := "juicefs-" + alias
++	winfspServiceName := "djfs-" + alias
+ 	if err := updateWinFspRegService(winfspServiceName, cmdLine, alias, logPath, asNetworkDrive); err != nil {
+ 		return fmt.Errorf("Failed to update WinFsp service registry: %s", err)
+ 	}
+@@ -1465,22 +1465,22 @@
+ 
+ 		out, err := cmd.CombinedOutput()
+ 		if err != nil {
+-			return fmt.Errorf("Failed to mount juicefs as system service: %s, output: %s", err, string(out))
++			return fmt.Errorf("Failed to mount djfs as system service: %s, output: %s", err, string(out))
+ 		}
+ 
+ 		if !checkIfMountProcessReady(mountpoint, 25) {
+-			return fmt.Errorf("Mount command succeeded, but the mountpoint %s did not become ready in %d seconds, please check the juicefs logs for more information.", mountpoint, 25)
++			return fmt.Errorf("Mount command succeeded, but the mountpoint %s did not become ready in %d seconds, please check the djfs logs for more information.", mountpoint, 25)
+ 		}
+ 	} else {
+-		logger.Debugf("Trying to start juicefs service by 'net use' command.")
++		logger.Debugf("Trying to start djfs service by 'net use' command.")
+ 		cmd := exec.Command("net", "use", mountpoint, fmt.Sprintf("\\\\%s\\%s", winfspServiceName, alias), "/Y")
+ 		out, err := cmd.CombinedOutput()
+ 		if err != nil {
+-			return fmt.Errorf("Failed to start juicefs service by 'net use': %s, output: %s", err, string(out))
+-		}
+-	}
+-
+-	logger.Info("Juicefs mount process started successfully.")
++			return fmt.Errorf("Failed to start djfs service by 'net use': %s, output: %s", err, string(out))
++		}
++	}
++
++	logger.Info("djfs mount process started successfully.")
+ 
+ 	return nil
+ }

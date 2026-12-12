@@ -45,7 +45,7 @@ def exercise(admin, name, cli):
     assert [x["Name"] for x in catalog["Commands"]] == expected
     assert catalog["Version"] in help_text
     for command in expected:
-        assert "juicefs "+command in admin.call("cli/"+command)
+        assert "djfs "+command in admin.call("cli/"+command)
     directory = "/sdk-files"
     path = directory + "/sample"
     change("mkdir-all", directory+"/nested/empty")

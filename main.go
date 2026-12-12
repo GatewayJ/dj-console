@@ -17,7 +17,8 @@ import (
 func runMetadataServer(args []string) error {
 	flags := flag.NewFlagSet("meta-server", flag.ContinueOnError)
 	path := flags.String("mount-state-dir", "", "private directory shared with the Console")
-	cli := flags.String("juicefs", "", "paired JuiceFS CLI path")
+	cli := flags.String("djfs", "", "paired djfs CLI path")
+	flags.StringVar(cli, "juicefs", "", "alias for -djfs")
 	limit := flags.Int("max-open-conns", jfsclient.DefaultPoolLimit, "maximum PostgreSQL connections per metadata pool")
 	if err := flags.Parse(args); err != nil {
 		return err

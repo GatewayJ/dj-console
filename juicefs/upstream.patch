@@ -358,21 +358,6 @@
  	format, err := m.Load(true)
  	if err != nil {
  		logger.Fatalf("load setting: %s", err)
---- a/main.go
-+++ b/main.go
-@@ -26,6 +26,12 @@
- var logger = utils.GetLogger("juicefs")
- 
- func main() {
-+	if len(os.Args) > 1 && os.Args[1] == "djfs-meta-server" {
-+		if err := runMetadataServer(os.Args[2:]); err != nil {
-+			logger.Fatal(err)
-+		}
-+		return
-+	}
- 	err := cmd.Main(os.Args)
- 	if err != nil {
- 		logger.Fatal(err)
 --- a/pkg/fuse/context.go
 +++ b/pkg/fuse/context.go
 @@ -39,10 +39,12 @@

@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = os.environ.get("JUICEFS_CLI", str(ROOT / "bin" / "juicefs"))
+CLI = os.getenv("DJFS_CLI") or os.getenv("JUICEFS_CLI") or str(ROOT / "bin" / "djfs")
 BIN = os.environ.get("JUICEFS_CONSOLE_BIN", str(ROOT / "bin" / "juicefs-console"))
 
 class API:

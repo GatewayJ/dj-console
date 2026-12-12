@@ -16,10 +16,15 @@ import time
 from rpc_mount import CLI, ROOT, docker_client, launch, listening, mount_client, wait_for
 
 
+def previous_cli(directory):
+    current = directory / "djfs"
+    return current if current.is_file() else directory / "juicefs"
+
+
 class ConsoleProcess:
     def __init__(self, root, cleanup, port, env, *, binaries=None):
         self.root, self.cleanup, self.port, self.env = root, cleanup, port, env
-        self.cli = binaries / "juicefs" if binaries else CLI
+        self.cli = previous_cli(binaries) if binaries else CLI
         self.console = (binaries or ROOT / "bin") / "juicefs-console"
         self.process = None
         self.metadata = None
@@ -54,7 +59,7 @@ class ContainerConsole:
         common = [
             "--network=host", "--user", f"{os.getuid()}:{os.getgid()}",
             "-v", f"{state}:/sessions", "-v", f"{ROOT}/bin/juicefs-console:/usr/local/bin/juicefs-console:ro",
-            "-v", f"{CLI}:/usr/local/bin/juicefs:ro", "--entrypoint", "/usr/local/bin/juicefs-console",
+            "-v", f"{CLI}:/usr/local/bin/djfs:ro", "--entrypoint", "/usr/local/bin/juicefs-console",
         ]
         name = "djfs-test-" + secrets.token_hex(6)
         self.name = name

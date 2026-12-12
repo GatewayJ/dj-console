@@ -29,7 +29,13 @@ func ValidMountID(id string) bool { return mountID.MatchString(id) }
 
 func ResolveCLI(requested string) (string, error) {
 	if requested == "" {
-		requested = "juicefs"
+		requested = os.Getenv("DJFS_CLI")
+	}
+	if requested == "" {
+		requested = os.Getenv("JUICEFS_CLI")
+	}
+	if requested == "" {
+		requested = "djfs"
 		if self, err := os.Executable(); err == nil {
 			sibling := filepath.Join(filepath.Dir(self), requested)
 			if _, err := exec.LookPath(sibling); err == nil {
@@ -39,7 +45,7 @@ func ResolveCLI(requested string) (string, error) {
 	}
 	bin, err := exec.LookPath(requested)
 	if err != nil {
-		return "", fmt.Errorf("请安装 JuiceFS CLI 或使用 -juicefs 指定路径: %w", err)
+		return "", fmt.Errorf("请安装 djfs 或使用 -djfs 指定路径: %w", err)
 	}
 	return filepath.Abs(bin)
 }

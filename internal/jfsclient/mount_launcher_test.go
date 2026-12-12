@@ -9,6 +9,31 @@ import (
 	"testing"
 )
 
+func TestResolveCLI(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"djfs", "juicefs", "explicit"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("DJFS_CLI", "")
+	t.Setenv("JUICEFS_CLI", "")
+	t.Setenv("PATH", dir)
+	check := func(requested, name string) {
+		t.Helper()
+		path, err := ResolveCLI(requested)
+		if err != nil || path != filepath.Join(dir, name) {
+			t.Fatalf("ResolveCLI(%q) returned %q, %v", requested, path, err)
+		}
+	}
+	check("", "djfs")
+	t.Setenv("JUICEFS_CLI", "juicefs")
+	check("", "juicefs")
+	t.Setenv("DJFS_CLI", "djfs")
+	check("", "djfs")
+	check("explicit", "explicit")
+}
+
 func TestMetadataServerOwnsPrivateListener(t *testing.T) {
 	dir, err := os.MkdirTemp("", "djfs-listener-")
 	if err != nil {
@@ -39,7 +64,7 @@ func TestMetadataServerOwnsPrivateListener(t *testing.T) {
 
 func TestExternalMetadataServerDoesNotLaunchLocalProcesses(t *testing.T) {
 	dir := t.TempDir()
-	client := NewMetadataClient(dir, "/missing/juicefs", 8, true)
+	client := NewMetadataClient(dir, "/missing/djfs", 8, true)
 	defer client.Close()
 	req, _ := http.NewRequestWithContext(t.Context(), "GET", "http://metadata/worker-state", nil)
 	if _, err := client.transport.RoundTrip(req); !errors.Is(err, os.ErrNotExist) {

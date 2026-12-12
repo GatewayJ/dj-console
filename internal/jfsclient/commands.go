@@ -32,7 +32,7 @@ func (s *Runner) help(ctx context.Context, args ...string) (string, error) {
 	cmd.Env = childEnv(filesystem.Profile{})
 	data, err := cmd.Output()
 	if err != nil {
-		return "", errors.New("无法读取 JuiceFS CLI 帮助")
+		return "", errors.New("无法读取 djfs 帮助")
 	}
 	return string(data), nil
 }

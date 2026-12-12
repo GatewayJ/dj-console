@@ -9,47 +9,53 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"strings"
 	"time"
 )
 
 // The fixed CLI path may also point to a wrapper containing deployment
-// secrets. Only distribute a real JuiceFS Go executable.
+// secrets. Only distribute the executable built from the paired CLI entry point.
 type clientArtifact struct {
 	OS, Arch, Filename, Version, SHA256 string
 	Size                                int64
 }
 
+func identifyClientBinary(build *debug.BuildInfo, size int64) (clientArtifact, bool) {
+	if build.Path != "github.com/juicedata/juicefs/cmd/djfs" {
+		return clientArtifact{}, false
+	}
+	info := clientArtifact{Filename: "djfs", Size: size}
+	for _, setting := range build.Settings {
+		switch setting.Key {
+		case "GOOS":
+			info.OS = setting.Value
+		case "GOARCH":
+			info.Arch = setting.Value
+		}
+	}
+	if info.OS == "windows" {
+		info.Filename += ".exe"
+	}
+	return info, info.OS != "" && info.Arch != ""
+}
+
 func (s *server) openClientBinary(w http.ResponseWriter) (*os.File, clientArtifact) {
-	var out clientArtifact
 	if s.runtime != nil {
 		f, err := os.Open(s.runtime.CLI)
 		if err == nil {
 			if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
-				if build, err := buildinfo.Read(f); err == nil && build.Path == "github.com/juicedata/juicefs" {
-					for _, setting := range build.Settings {
-						switch setting.Key {
-						case "GOOS":
-							out.OS = setting.Value
-						case "GOARCH":
-							out.Arch = setting.Value
-						}
-					}
-					if out.OS != "" && out.Arch != "" {
-						out.Size = fi.Size()
-						out.Filename = "juicefs"
-						if out.OS == "windows" {
-							out.Filename += ".exe"
-						}
-						return f, out
+				if build, err := buildinfo.Read(f); err == nil {
+					if info, ok := identifyClientBinary(build, fi.Size()); ok {
+						return f, info
 					}
 				}
 			}
 			f.Close()
 		}
 	}
-	problem(w, http.StatusNotFound, "未找到可供下载的 JuiceFS 可执行文件")
-	return nil, out
+	problem(w, http.StatusNotFound, "未找到可供下载的 djfs 可执行文件")
+	return nil, clientArtifact{}
 }
 
 func (s *server) clientBinaryInfo(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +74,7 @@ func (s *server) clientBinaryInfo(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	if data, err := exec.CommandContext(ctx, s.runtime.CLI, "version").Output(); err == nil {
-		if text, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "juicefs version "); ok && len(text) < 100 && !strings.ContainsAny(text, "\n\r") {
+		if text, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "djfs version "); ok && len(text) < 100 && !strings.ContainsAny(text, "\n\r") {
 			info.Version = text
 		}
 	}

@@ -67,17 +67,21 @@ try {
 
   const [info] = await Promise.all([
     page.waitForResponse(origin + "/api/client-binary/info"),
-    click("查看配套 CLI"),
+    click("查看 djfs 客户端"),
   ]);
   const binary = await info.json();
-  const download = page.getByRole("link", { name: "下载配套 CLI" });
+  const download = page.getByRole("link", { name: "下载 djfs 客户端" });
   let verified = false;
   for (const [label, system] of [["Linux", "linux"], ["macOS", "darwin"], ["Windows", "windows"]]) {
     await page.locator("#guide-target").selectOption({ label });
+    const release = page.getByRole("link", { name: "版本发布页" });
+    assert.equal(await release.getAttribute("href"), "https://github.com/GatewayJ/dj-console/releases");
     const text = await page.locator(".guide-command pre").textContent();
+    assert.ok(text.includes(system === "windows" ? "djfs.exe mount " : "djfs mount "));
     assert.ok(text.includes("--token-file") && text.includes(data.ClientMetaURL));
     assert.equal(text.includes("--read-only"), data.MountAccess === "read-only");
     if (binary.OS === system) {
+      assert.equal(binary.Filename, system === "windows" ? "djfs.exe" : "djfs");
       assert.equal(await digestDownload(() => download.click(), binary.Filename), binary.SHA256);
       verified = true;
     } else {

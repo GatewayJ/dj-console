@@ -66,5 +66,6 @@ with client.open(base+"/api/schema", timeout=10) as res:
     assert json.load(res)["catalog"] == "console_state.entries"
 PY
 test "$(docker exec "$db" psql -U postgres -Atc "SELECT to_regclass('console_state.entries')")" = "console_state.entries"
-docker exec "$app" juicefs version
+docker exec "$app" djfs version | grep -F "djfs version"
+docker exec "$app" djfs mount --help | grep -F -- "--token-file"
 echo 'Verified HTTPS, Vue assets, administrator login, CLI and external PostgreSQL catalog.'

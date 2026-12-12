@@ -13,7 +13,7 @@ import (
 
 func TestMetadataSnapshotDoesNotLaunchServer(t *testing.T) {
 	dir := t.TempDir()
-	client := NewMetadataClient(dir, "/missing/juicefs", 12, false)
+	client := NewMetadataClient(dir, "/missing/djfs", 12, false)
 	defer client.Close()
 	if _, err := client.Snapshot(t.Context()); !errors.Is(err, ErrMetadataOffline) {
 		t.Fatal(err)
@@ -29,7 +29,7 @@ func TestMetadataSnapshotDoesNotLaunchServer(t *testing.T) {
 }
 
 func TestMetadataSnapshotPrivateTransport(t *testing.T) {
-	client := NewMetadataClient(t.TempDir(), "/missing/juicefs", 12, false)
+	client := NewMetadataClient(t.TempDir(), "/missing/djfs", 12, false)
 	defer client.Close()
 	listener, err := net.Listen("unix", client.Socket)
 	if err != nil {

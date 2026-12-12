@@ -81,7 +81,7 @@ func checkAction(a action, p filesystem.Profile) error {
 			return errors.New("请选择有效的回收站小时目录")
 		}
 		if os.Geteuid() != 0 {
-			return errors.New("JuiceFS CLI 的回收站恢复需要服务进程具有 root 权限")
+			return errors.New("djfs 的回收站恢复需要服务进程具有 root 权限")
 		}
 	case "verify-backup":
 		if !backupID.MatchString(a.BackupID) {

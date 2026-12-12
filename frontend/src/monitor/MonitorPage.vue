@@ -90,7 +90,7 @@ function reload() {
             <p v-if="!md" class="note" :class="data.Status === 'idle' ? 'muted' : 'warn'">
               {{ data.Status === "idle" ? "服务将在需要处理元数据请求时启动。" :
                 data.Status === "offline" ? "请检查元数据服务进程和 Console 的会话目录。" :
-                "无法读取服务指标，请检查配套 CLI 版本和本机服务连接。" }}
+                "无法读取服务指标，请检查 djfs 版本和本机服务连接。" }}
             </p>
             <a v-if="page === 'overview'" href="#metadata">查看连接池和 RPC 性能 →</a>
           </section>

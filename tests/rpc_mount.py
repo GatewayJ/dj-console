@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-CLI = Path(os.getenv("JUICEFS_CLI", ROOT / "bin/juicefs")).resolve()
+CLI = Path(os.getenv("DJFS_CLI") or os.getenv("JUICEFS_CLI") or ROOT / "bin/djfs").resolve()
 
 
 def port():
@@ -257,9 +257,9 @@ def docker_client(image, binary, options, args, env=None, script="rpc_mount.py",
         command = [
             "docker", "run", "--rm", "--cidfile", str(cid), "--network", network,
             "--device", "/dev/fuse", "--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined",
-            "-v", str(binary) + ":/usr/local/bin/juicefs:ro",
+            "-v", str(binary) + ":/usr/local/bin/djfs:ro",
             "-v", str(Path(__file__).resolve().parent) + ":/tests:ro",
-            "-e", "JUICEFS_CLI=/usr/local/bin/juicefs",
+            "-e", "DJFS_CLI=/usr/local/bin/djfs",
             *(["-e", "DJFS_LOCAL_READ=0"] if os.getenv("DJFS_LOCAL_READ") == "0" else []), *options,
             "--user", "0:0", "--entrypoint", "python3", image, "/tests/" + script, *args,
         ]

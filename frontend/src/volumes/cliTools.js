@@ -48,7 +48,7 @@ export function shellCommand(command, words, windows) {
     return "'" + word.replaceAll("'", "''") + "'";
   };
   return [
-    windows ? "juicefs.exe" : "juicefs",
+    windows ? "djfs.exe" : "djfs",
     command,
     ...words.map(quote),
   ].join(" ");

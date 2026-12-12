@@ -18,9 +18,9 @@ const stsNames = { storage: "对象存储地址", custom: "指定的 STS 地址"
 const systems = { Linux: "linux", macOS: "darwin", Windows: "windows" };
 const compatibleOS = computed(() => binary.value?.OS === systems[selected.value?.Label]);
 const verification = {
-  Linux: "sha256sum ./juicefs",
-  macOS: "shasum -a 256 ./juicefs",
-  Windows: "Get-FileHash .\\juicefs.exe -Algorithm SHA256",
+  Linux: "sha256sum ./djfs",
+  macOS: "shasum -a 256 ./djfs",
+  Windows: "Get-FileHash .\\djfs.exe -Algorithm SHA256",
 };
 const controller = new AbortController();
 onBeforeUnmount(() => controller.abort());
@@ -198,12 +198,12 @@ async function submitToken(action) {
         <div class="cli">
           <div class="actions">
             <button v-if="!binary" :disabled="checking" @click="checkBinary">
-              {{ checking ? "正在读取客户端信息…" : "查看配套 CLI" }}
+              {{ checking ? "正在读取客户端信息…" : "查看 djfs 客户端" }}
             </button>
             <template v-else>
               <strong>{{ binary.OS }} / {{ binary.Arch }}</strong>
               <span>{{ binary.Version || "版本未知" }} · {{ bytes(binary.Size) }}</span>
-              <a v-if="compatibleOS" class="button" href="/api/client-binary" :download="binary.Filename">下载配套 CLI</a>
+              <a v-if="compatibleOS" class="button" href="/api/client-binary" :download="binary.Filename">下载 djfs 客户端</a>
             </template>
           </div>
           <p v-if="binaryError" class="error" role="alert">{{ binaryError }}</p>
@@ -211,8 +211,8 @@ async function submitToken(action) {
             <p>请核对挂载主机的处理器架构。下载后执行 <code>{{ verification[selected.Label] }}</code>，确认 SHA-256 与下方一致。</p>
             <div class="actions"><code>{{ binary.SHA256 }}</code><CopyButton label="复制校验值" :text="binary.SHA256" /></div>
           </template>
-          <p v-if="binary && !compatibleOS" class="warn">服务器上的 CLI 与所选操作系统不匹配。</p>
-          <p class="muted">其他系统或架构请在目标平台使用与 Console 相同版本的项目源码执行 <code>make cli</code>。请将客户端安装到 PATH 中。</p>
+          <p v-if="binary && !compatibleOS" class="warn">服务器提供的 djfs 适用于 {{ binary.OS }}。当前选择的是 {{ selected.Label }}。</p>
+          <p class="muted">其他系统或架构可从<a href="https://github.com/GatewayJ/dj-console/releases">版本发布页</a>下载与当前 Console 版本匹配的 djfs。该版本尚未提供所需文件时，可在目标平台使用同版本源码执行 <code>make -j8 cli</code>。请将客户端安装到 PATH 中。</p>
         </div>
       </template>
       <section class="guide-command" v-for="c in selected.Commands" :key="c.Title">

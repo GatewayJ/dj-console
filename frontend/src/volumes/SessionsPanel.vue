@@ -47,16 +47,16 @@ const tools = [
   "cache-evict",
 ];
 const commands = [
-  'juicefs info "$MOUNTPOINT"',
-  'juicefs bench "$MOUNTPOINT"',
-  'juicefs compact "$MOUNTPOINT"',
-  'juicefs umount --flush "$MOUNTPOINT"',
-  'juicefs stats --count 3 "$MOUNTPOINT"',
-  'juicefs profile "$MOUNTPOINT"',
-  'juicefs debug "$MOUNTPOINT"',
-  'juicefs warmup --check "$MOUNTPOINT"',
-  'juicefs warmup "$MOUNTPOINT"',
-  'juicefs warmup --evict "$MOUNTPOINT"',
+  'djfs info "$MOUNTPOINT"',
+  'djfs bench "$MOUNTPOINT"',
+  'djfs compact "$MOUNTPOINT"',
+  'djfs umount --flush "$MOUNTPOINT"',
+  'djfs stats --count 3 "$MOUNTPOINT"',
+  'djfs profile "$MOUNTPOINT"',
+  'djfs debug "$MOUNTPOINT"',
+  'djfs warmup --check "$MOUNTPOINT"',
+  'djfs warmup "$MOUNTPOINT"',
+  'djfs warmup --evict "$MOUNTPOINT"',
 ];
 const { data: detail, error } = useResource(
   () => sid.value,

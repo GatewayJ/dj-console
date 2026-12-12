@@ -35,7 +35,7 @@ const kind = ref("jfs");
 </script>
 <template>
   <section class="panel">
-    <h2>JuiceFS CLI 工具</h2>
+    <h2>djfs CLI 工具</h2>
     <p>Console 主机的 CLI 版本为 {{ data.catalog.Version }}。</p>
     <label for="cli-command">命令</label>
     <select id="cli-command" v-model="cmd">
@@ -57,7 +57,7 @@ const kind = ref("jfs");
       </template>
       <template v-if="cmd === 'sync'">
         <p>
-          将源目录的内容复制到目标卷的现有目录。同名文件按 JuiceFS sync
+          将源目录的内容复制到目标卷的现有目录。同名文件按 djfs sync
           的规则更新。
         </p>
         <label>
@@ -111,7 +111,7 @@ const kind = ref("jfs");
       </template>
     </template>
     <p v-else>
-      此 CLI 构建未编译该命令。安装包含该功能的 JuiceFS CLI 后可执行。
+      此 CLI 构建未编译该命令。安装包含该功能的 djfs 后可执行。
     </p>
     <details open>
       <summary>命令用法与全部选项</summary>
@@ -121,7 +121,7 @@ const kind = ref("jfs");
     <details>
       <summary>生成终端命令</summary>
       <p>
-        在目标主机执行。每行填写一个参数，元数据地址及密码可从「连接指南」取得。
+        在已安装 djfs 的目标主机上执行。每行填写一个参数，元数据地址及密码可从「连接指南」取得。
       </p>
       <label>
         终端

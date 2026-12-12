@@ -178,7 +178,7 @@ try {
   );
   await click("关闭", dialog);
   await tab("CLI 工具");
-  await heading("JuiceFS CLI 工具");
+  await heading("djfs CLI 工具");
   const menu = page.getByLabel("命令", { exact: true });
   await menu.locator("option").first().waitFor({ state: "attached" });
   const installed = await menu

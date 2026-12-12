@@ -16,14 +16,14 @@ COPY web/assets.go web/
 COPY --from=frontend /src/web/dist web/dist
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    make -j"$(nproc)" backend cli OUTPUT=/out/juicefs-console CLI_OUTPUT=/out/juicefs
+    make -j"$(nproc)" backend cli OUTPUT=/out/juicefs-console CLI_OUTPUT=/out/djfs
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates fuse3 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=backend /out/juicefs-console /usr/local/bin/juicefs-console
-COPY --from=backend /out/juicefs /usr/local/bin/juicefs
-COPY --from=backend /src/juicefs/LICENSE /usr/share/doc/juicefs/LICENSE
+COPY --from=backend /out/djfs /usr/local/bin/djfs
+COPY --from=backend /src/juicefs/LICENSE /usr/share/doc/djfs/LICENSE
 EXPOSE 19120
 ENTRYPOINT ["/usr/local/bin/juicefs-console"]
 CMD ["-config", "/etc/juicefs-console/console.json", "-listen", ":19120", "-tls-cert", "/etc/juicefs-console/tls.crt", "-tls-key", "/etc/juicefs-console/tls.key"]

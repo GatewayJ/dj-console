@@ -94,7 +94,8 @@ try {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
   async function change(action, confirmation) {
-    await click(action);
+    await Promise.all([page.waitForResponse(guide), click(action)]);
+    await page.getByRole("dialog").getByRole("textbox").fill(volume);
     const [reply] = await Promise.all([page.waitForResponse(guide), click(confirmation)]);
     assert.ok(reply.ok());
     return reply.json();

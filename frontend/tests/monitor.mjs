@@ -104,6 +104,7 @@ try {
     await button("连接指南").click();
     await button("撤销 Token").click();
     assert.equal(await button("确认撤销").isDisabled(),true);
+    await page.getByText(/刚读取到 \d+ 个活跃 RPC 挂载/).waitFor();
     await page.locator(".confirm-volume input").fill(volume);
     assert.equal(await button("确认撤销").isEnabled(),true);
     await page.keyboard.press("Escape");

@@ -59,7 +59,7 @@ Console 重启后，挂载客户端使用原卷 Token 和会话 ID 自动恢复�
 
 「文件系统 → 连接指南」默认读取不含密码和 Token 的指南。管理员点击「下载 Token 文件」或「复制 Token」时才获取卷 Token。复制后请注意系统剪贴板和历史记录。页面显示只读或读写权限、活跃 RPC 挂载数、对象存储和 STS 配置。使用「查看 djfs 客户端」核对服务器提供的系统、架构、版本及 SHA-256，其他平台请从相同源码构建。数据库直连指南保留在单独的入口。
 
-重新签发或撤销 Token 会断开使用旧 Token 的所有 RPC 挂载。页面显示有活跃挂载时，管理员需要输入卷名确认。请先通知使用者保存文件并卸载。已经签发的 S3 临时凭证在到期前仍可能有效。撤销后可重新签发，原 Token 继续失效。Console 在专用 schema 的 `mount_tokens_*` 表保存卷身份摘要、随机版本和撤销状态。请随卷登记一起备份并恢复该表。旧版 Console 无法识别新版本和撤销记录，回退或恢复旧备份前应核查凭证有效性。JuiceFS 的表和对象格式保持原样。
+重新签发或撤销 Token 会断开使用旧 Token 的所有 RPC 挂载。确认弹窗会重新读取活跃挂载数量，管理员每次都需要输入完整卷名。请先通知使用者保存文件并卸载。已经签发的 S3 临时凭证在到期前仍可能有效。撤销后可重新签发，原 Token 继续失效。Console 在专用 schema 的 `mount_tokens_*` 表保存卷身份摘要、随机版本和撤销状态。请随卷登记一起备份并恢复该表。旧版 Console 无法识别新版本和撤销记录，回退或恢复旧备份前应核查凭证有效性。JuiceFS 的表和对象格式保持原样。
 
 ### 运行监控
 
@@ -271,6 +271,8 @@ Console 的管理任务使用项目原有的 Go SDK 和配套 CLI。在 PostgreS
 ## 验证
 
 PR 运行前端、Console 和 djfs 单元测试、压测工具的客户端版本回归、Chrome 监控分页和 Linux FUSE 恢复测试。CI 为连接池和 ACL 用例提供 PostgreSQL。FUSE 恢复用例使用独立的 PostgreSQL、MinIO 和两个真实挂载，分别检查 Console 重启和 Metadata Server 会话失效。Release 构建及产物见[下载发布版本](#下载发布版本)。
+
+PR 的 Chrome 回归使用临时 PostgreSQL 数据库和测试卷。构建前端、Console 和 djfs 后，使用 `JUICEFS_BROWSER_SMOKE=review python3 -Bu tests/smoke.py` 验证登录、卷导航、配置保存、挂载指南、文件操作、备份、配额、监控和 ER 图。使用 `JUICEFS_BROWSER_SMOKE=1 python3 -Bu tests/smoke.py` 验证从接入卷到销毁卷的完整操作。Linux 环境另执行 `python3 -Bu tests/rpc_monitor.py`，在两个 FUSE 挂载和 MinIO 上验证浏览器中的会话恢复、Token 轮换与撤销。使用系统安装的 Chrome 时，设置 `CHROME_CHANNEL=chrome`。
 
 本地执行 `make test` 前，可将 `DJFS_POOL_TEST_DSN` 指向有建 schema 权限的独立 PostgreSQL 测试库。使用测试账号运行 `python3 -B tests/rpc_recovery.py`，需要预先构建两个程序，并准备 Linux FUSE、`pg_config`、OpenSSL 和 `MINIO_BIN`。
 

@@ -144,10 +144,28 @@ def smoke():
                 proc.wait(timeout=15)
                 proc = subprocess.Popen(args,env=pgenv)
                 wait_ready()
-            if os.environ.get("JUICEFS_BROWSER_SMOKE") == "1":
+            browser_suite = os.environ.get("JUICEFS_BROWSER_SMOKE")
+            if browser_suite in ("1", "review"):
                 fixture = {"origin":"http://"+addr,"username":"owner","password":admin_password,
                            "volume":a,"meta":meta,"metaPassword":password}
-                subprocess.run(["node", ROOT/"frontend/tests/browser.mjs"], input=json.dumps(fixture),
+                script = "browser.mjs"
+                if browser_suite == "review":
+                    script = "ui-review.mjs"
+                    admin.call("session", {"Name": "owner", "Password": admin_password})
+                    admin.wait(admin.call("volumes", dict(conn, Mode="attach"), 201))
+                    # Keep Console available while a separate registered volume loses its database.
+                    psql = [pgdir / "psql", "-X", "-v", "ON_ERROR_STOP=1", "-h", d,
+                            "-p", str(pgport), "-U", "tester", "-d", "postgres", "-c"]
+                    subprocess.run([*psql, "CREATE DATABASE ui_unavailable"], check=True)
+                    unavailable = meta.replace("/postgres?", "/ui_unavailable?")
+                    subprocess.run([CLI, "format", "--storage", "file", "--bucket", str(root/"offline-objects"),
+                                    unavailable, "ui-unavailable"], env=pgenv, check=True)
+                    admin.wait(admin.call("volumes", dict(conn, Mode="attach", Name="ui-unavailable",
+                                                         MetaURL=unavailable), 201))
+                    subprocess.run([*psql, "ALTER DATABASE ui_unavailable ALLOW_CONNECTIONS false"], check=True)
+                    subprocess.run([*psql, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                                           "WHERE datname='ui_unavailable'"], check=True)
+                subprocess.run(["node", ROOT/"frontend/tests"/script], input=json.dumps(fixture),
                                text=True, check=True)
                 return
             admin.call("session", {"Name":"admin","Password":admin_password}, 401)
@@ -328,12 +346,15 @@ def smoke():
             before_jobs = registration_rows()
             for op in ("fsck","gc","backup"):
                 result=admin.operation(a,op)
+            assert result["BackupStorage"] == "file"
             backup=result["ID"]
             artifact = f"jobs/{backup}/artifact"
             obj=json.loads(gzip.decompress(admin.call(artifact)))
             assert obj["Setting"]["Name"]==a
             admin.operation(a,"verify-backup",BackupID=backup)
-            binary=admin.operation(a,"backup",BackupFormat="binary")["ID"]
+            binary_job=admin.operation(a,"backup",BackupFormat="binary")
+            assert binary_job["BackupStorage"] == "file"
+            binary=binary_job["ID"]
             admin.operation(a,"verify-backup",BackupID=binary)
             scoped=admin.operation(a,"backup",Path="/shared",SkipTrash=True)["ID"]
             assert json.loads(gzip.decompress(admin.call(f"jobs/{scoped}/artifact")))["Setting"]["Name"]==a

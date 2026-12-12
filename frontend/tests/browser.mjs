@@ -46,7 +46,7 @@ try {
   await page.locator(".live-responses-table .response-col_status").filter({hasText:"200"}).waitFor();
   await page.goto(origin);
   await heading("文件系统");
-  await click("创建文件系统");
+  await click("创建或接入文件系统");
   await click("初始化 PostgreSQL + S3 卷", dialog);
   const newName = dialog.getByLabel("JuiceFS 卷名");
   await newName.fill("v".repeat(41));
@@ -97,7 +97,7 @@ try {
   for (const field of ["MountAccess", "DirectoryQuota", "PasswordTicket"]) assert.ok(!(field in submission));
   await page.unroute("**/api/volumes", capture);
   await click("取消", dialog);
-  await click("创建文件系统");
+  await click("创建或接入文件系统");
   await click("接入已有 JuiceFS 卷", dialog);
   const existingName = dialog.locator('[name="Name"]');
   await existingName.waitFor();
@@ -260,9 +260,10 @@ try {
   assert.equal(await page.locator(".guide-password input").count(), 0);
   await click("查看数据库直连指南（含数据库凭证）");
   await page.locator("#guide-target").selectOption({ label: "服务器本机" });
+  await click("显示直连命令");
   await page.locator(".guide-command pre").waitFor();
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
-  await click("复制命令");
+  await click("复制直连命令（可能含凭证）");
   assert.ok(
     (await page.evaluate(() => navigator.clipboard.readText())) ===
       (await page.locator(".guide-command pre").textContent()),

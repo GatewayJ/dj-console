@@ -57,3 +57,19 @@ jobs:
         env:
           MINIO_BIN: ${{ runner.temp }}/minio
         run: python3 -B tests/rpc_recovery.py
+      - name: Verify file operations and backup artifacts
+        timeout-minutes: 8
+        run: JUICEFS_TEST_NATIVE=1 python3 -Bu tests/smoke.py
+      - name: Verify Console workflows and UI regressions in Chrome
+        timeout-minutes: 12
+        env:
+          CHROME_CHANNEL: chrome
+        run: |
+          JUICEFS_BROWSER_SMOKE=review python3 -Bu tests/smoke.py
+          JUICEFS_BROWSER_SMOKE=1 python3 -Bu tests/smoke.py
+      - name: Verify live mount monitoring and Token controls in Chrome
+        timeout-minutes: 8
+        env:
+          CHROME_CHANNEL: chrome
+          MINIO_BIN: ${{ runner.temp }}/minio
+        run: python3 -Bu tests/rpc_monitor.py

@@ -22,22 +22,27 @@ def client(uri, signals, cert, token):
         env["DJFS_LOCAL_READ"] = "0"
         first, second = [mount_client(Path(temp), cleanup, CLI, uri, env, "monitor-" + str(i), OPTIONS)
                          for i in range(2)]
-        with (first / "sample").open("w+b", buffering=0) as file:
-            file.write(b"monitor")
-            os.fsync(file.fileno())
-            fcntl.flock(file, fcntl.LOCK_EX)
-            fcntl.lockf(file, fcntl.LOCK_EX, 4)
-            assert (second / "sample").read_bytes() == b"monitor"
-            for _ in range(12):
-                assert os.fstat(file.fileno()).st_size == 7
-                assert (second / "sample").stat().st_size == 7
-            (signals / "ready").touch()
-            wait_marker(signals / "restart")
-            file.write(b"ing")
-            os.fsync(file.fileno())
-            assert (second / "sample").read_bytes() == b"monitoring"
-            (signals / "resumed").touch()
-            wait_marker(signals / "finish")
+        subprocess.run([sys.executable, __file__, "exercise", first, second, signals],
+                       check=True, timeout=150)
+
+
+def exercise_mounts(first, second, signals):
+    with (first / "sample").open("w+b", buffering=0) as file:
+        file.write(b"monitor")
+        os.fsync(file.fileno())
+        fcntl.flock(file, fcntl.LOCK_EX)
+        fcntl.lockf(file, fcntl.LOCK_EX, 4)
+        assert (second / "sample").read_bytes() == b"monitor"
+        for _ in range(12):
+            assert os.fstat(file.fileno()).st_size == 7
+            assert (second / "sample").stat().st_size == 7
+        (signals / "ready").touch()
+        wait_marker(signals / "restart")
+        file.write(b"ing")
+        os.fsync(file.fileno())
+        assert (second / "sample").read_bytes() == b"monitoring"
+        (signals / "resumed").touch()
+        wait_marker(signals / "finish")
 
 
 def run():
@@ -136,5 +141,7 @@ def run():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["client"]:
         client(sys.argv[2], Path("/markers"), Path("/ca.pem"), Path("/token"))
+    elif sys.argv[1:2] == ["exercise"]:
+        exercise_mounts(*(Path(arg) for arg in sys.argv[2:]))
     else:
         run()

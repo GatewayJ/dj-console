@@ -274,7 +274,7 @@ def docker_client(image, binary, options, args, env=None, script="rpc_mount.py",
 
 
 @contextlib.contextmanager
-def mount_fixture(storage="s3", shards=0, *, postgres_options=(), network_args=None, extra_ports=()):
+def mount_fixture(storage="s3", shards=0, *, postgres_options=(), network_args=None, extra_ports=(), pool_limit=None):
     """Start a private PostgreSQL database, MinIO bucket, volume and HTTPS Console."""
     pg = Path(subprocess.check_output(["pg_config", "--bindir"], text=True).strip())
     with tempfile.TemporaryDirectory(prefix="djfs-test-") as temp, contextlib.ExitStack() as cleanup:
@@ -482,7 +482,7 @@ def mount_fixture(storage="s3", shards=0, *, postgres_options=(), network_args=N
             if read_port:
                 server_env.update(DJFS_READ_LISTEN=f"127.0.0.1:{read_port}",
                                   DJFS_READ_TLS_CERT=str(cert), DJFS_READ_TLS_KEY=str(key))
-            console = ConsoleProcess(root, cleanup, cport, server_env)
+            console = ConsoleProcess(root, cleanup, cport, server_env, pool_limit=pool_limit)
         console_pid = console.start()
         origin = f"https://127.0.0.1:{cport}"
         opener = urllib.request.build_opener(

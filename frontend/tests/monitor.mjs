@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
+import { checkMonitorPagination } from "./monitor-pagination.mjs";
 
 const { origin, username, password, volume, phase } = JSON.parse(readFileSync(0, "utf8"));
 const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || undefined });
@@ -131,6 +132,7 @@ try {
         await button("连接池").click();
       }
     }
+    await checkMonitorPagination(browser, origin);
     console.log("PASS overview, pools, RPC filter and sort, STS, session locks, per-volume RPC and mobile layouts");
   }
   assert.deepEqual(errors,[]);

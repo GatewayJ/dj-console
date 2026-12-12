@@ -114,18 +114,27 @@ def rpc_environment(cert, tokenfile):
     return client_env
 
 
-def benchmark(args, upstream, db, uri, cert, tokenfile, admin_env):
-    binaries = {"postgres": upstream, "rpc": CLI}
+def client_versions(binaries, configs):
     versions = {k: subprocess.check_output([v, "version"], text=True).strip() for k, v in binaries.items()}
-    if not all(re.search(r"\b1\.4\.2(?:\+|$)", version) for version in versions.values()):
-        raise RuntimeError(f"both clients must use JuiceFS v1.4.2: {versions}")
+    expected = r"1\.4\.2(?:\+\S+)?"
+    if not re.fullmatch("juicefs version " + expected, versions["postgres"]):
+        raise RuntimeError(f"benchmark requires an upstream JuiceFS v1.4.2 CLI: {versions['postgres']}")
+    mount_versions = {name: config["Version"] for name, config in configs.items()}
+    if not all(re.fullmatch(expected, version) for version in mount_versions.values()):
+        raise RuntimeError(f"both mounts must use JuiceFS v1.4.2: {mount_versions}")
+    return versions, mount_versions
+
+
+def benchmark(args, upstream, db, uri, cert, tokenfile, admin_env):
     client_env = rpc_environment(cert, tokenfile)
     with tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as cleanup:
         mounts = {
             "postgres": mount_client(Path(temp), cleanup, upstream, db, admin_env, "native", OPTIONS),
             "rpc": mount_client(Path(temp), cleanup, CLI, uri, client_env, "remote", OPTIONS),
         }
-        formats = [json.loads((mount / ".config").read_bytes())["Format"] for mount in mounts.values()]
+        configs = {name: json.loads((mount / ".config").read_bytes()) for name, mount in mounts.items()}
+        versions, mount_versions = client_versions({"postgres": upstream, "rpc": CLI}, configs)
+        formats = [config["Format"] for config in configs.values()]
         assert formats[0]["UUID"] and formats[0]["UUID"] == formats[1]["UUID"]
         body = hashlib.shake_256(b"djfs-benchmark").digest((args.size_mib << 20) - 32)
         run_round(mounts, -1, 5, 2, body, {key: defaultdict(list) for key in BACKENDS})
@@ -139,7 +148,8 @@ def benchmark(args, upstream, db, uri, cert, tokenfile, admin_env):
         assert all(row["samples"] == args.rounds * (args.files if io else args.metadata) for row in rows.values())
         results[name] = rows
     return {
-        "versions": versions, "kernel": platform.release(), "volume_uuid": formats[0]["UUID"],
+        "versions": versions, "mount_versions": mount_versions,
+        "kernel": platform.release(), "volume_uuid": formats[0]["UUID"],
         "storage": formats[0]["Storage"], "trash_days": formats[0].get("TrashDays", 0),
         "rounds": args.rounds, "metadata_per_round": args.metadata, "files_per_round": args.files,
         "file_size_MiB": args.size_mib, "concurrency": 1, "listdir_entries": 2 * args.metadata,

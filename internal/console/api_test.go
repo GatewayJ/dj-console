@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -68,6 +69,72 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestMonitoringOpenAPI(t *testing.T) {
+	type schema struct {
+		Enum             []string
+		Default, Maximum int
+		OneOf            []struct {
+			Ref string `json:"$ref"`
+		}
+		Required []string
+	}
+	var spec struct {
+		Paths struct {
+			Monitoring struct {
+				Get struct {
+					Parameters []struct {
+						Name   string
+						Schema schema
+					}
+					Responses map[string]struct {
+						Content map[string]struct{ Schema schema }
+					}
+				}
+			} `json:"/api/monitoring"`
+		}
+		Components struct{ Schemas map[string]schema }
+	}
+	if err := json.Unmarshal(openAPI, &spec); err != nil {
+		t.Fatal(err)
+	}
+	op := spec.Paths.Monitoring.Get
+	parameters := make(map[string]schema)
+	for _, p := range op.Parameters {
+		parameters[p.Name] = p.Schema
+	}
+	for _, name := range []string{"view", "volume", "state", "sids", "limit", "offset"} {
+		if _, ok := parameters[name]; !ok {
+			t.Errorf("missing monitoring parameter %s", name)
+		}
+	}
+	for _, view := range parameters["view"].Enum {
+		q := url.Values{"view": {view}}
+		if view == "operations" {
+			q.Set("volume", "alpha")
+		}
+		parsed, err := parseMonitorQuery(q)
+		if err != nil || parsed.view != view {
+			t.Fatalf("documented view %s: %v", view, err)
+		}
+	}
+	defaults, _ := parseMonitorQuery(url.Values{"view": {"sessions"}})
+	if parameters["limit"].Default != defaults.limit || parameters["limit"].Maximum != 100 {
+		t.Fatal("incorrect pagination bounds")
+	}
+	var responses []string
+	for _, variant := range op.Responses["200"].Content["application/json"].Schema.OneOf {
+		name := strings.TrimPrefix(variant.Ref, "#/components/schemas/")
+		if len(spec.Components.Schemas[name].Required) == 0 {
+			t.Errorf("missing response schema %s", name)
+		}
+		responses = append(responses, name)
+	}
+	slices.Sort(responses)
+	if !slices.Equal(responses, []string{"Monitoring", "MonitoringSessionPage", "VolumeMonitoring", "VolumeOperations"}) {
+		t.Fatal("monitoring response variants", responses)
 	}
 }
 

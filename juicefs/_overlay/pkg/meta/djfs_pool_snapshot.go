@@ -44,14 +44,16 @@ func poolRetries(counters []sessionRetries) uint64 {
 		var m dto.Metric
 		if sample.Write(&m) == nil {
 			value := uint64(m.GetCounter().GetValue())
-			counters[index].session.TxRetries += value
+			if session := counters[index].session; session != nil {
+				session.TxRetries += value
+			}
 			total += value
 		}
 	}
 	return total
 }
 
-func (p *mountPool) observePools(workers []*worker, sessions []djfsmonitor.Session) []djfsmonitor.Pool {
+func (p *mountPool) observePools(workers []*worker, sessions map[*worker]*djfsmonitor.Session) []djfsmonitor.Pool {
 	type poolSample struct {
 		id      uint64
 		refs    int
@@ -64,7 +66,7 @@ func (p *mountPool) observePools(workers []*worker, sessions []djfsmonitor.Sessi
 		byDB[e.db] = &poolSample{id: e.id, refs: e.refs, volumes: []string{}}
 	}
 	p.mu.Unlock()
-	for i, w := range workers {
+	for _, w := range workers {
 		m, ok := w.native.(*dbMeta)
 		if !ok {
 			continue
@@ -73,10 +75,13 @@ func (p *mountPool) observePools(workers []*worker, sessions []djfsmonitor.Sessi
 		if sample == nil {
 			continue
 		}
-		sessions[i].PoolID = sample.id
-		sample.volumes = append(sample.volumes, sessions[i].Volume)
+		session := sessions[w]
+		if session != nil {
+			session.PoolID = sample.id
+		}
+		sample.volumes = append(sample.volumes, w.init.Name)
 		if m.txRestart != nil {
-			sample.retries = append(sample.retries, sessionRetries{m.txRestart, &sessions[i]})
+			sample.retries = append(sample.retries, sessionRetries{m.txRestart, session})
 		}
 	}
 	result := make([]djfsmonitor.Pool, 0, len(byDB))

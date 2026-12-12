@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { duration, lastActivity, number, readChannel, stsStatus } from "../src/monitor/metrics.js";
+import { channelLabel, duration, lastActivity, number, readChannel, stsStatus } from "../src/monitor/metrics.js";
 
 const at = "2026-06-01T09:10:00Z";
 const older = "2026-06-01T08:10:00Z";
@@ -22,4 +22,15 @@ test("RPC sessions report observed channels and the newest activity", () => {
   assert.equal(readChannel({ Metadata: { LocalReads: 2 } }), "Unix Socket");
   assert.equal(lastActivity({ LastActivity: older, Metadata: { LastActivity: at } }), at);
   assert.equal(lastActivity({ LastActivity: at, Metadata: { LastActivity: older } }), at);
+});
+
+test("summary and session views label every read channel combination consistently", () => {
+  for (let i = 0; i < 8; i++) {
+    const paths = ["direct", "local", "proxy"].filter((_, bit) => i & (1 << bit));
+    const session = {Metadata:{DirectReads:i&1, LocalReads:i&2, ProxyReads:i&4}};
+    assert.equal(channelLabel(paths.join("+") || "rpc"), readChannel(session));
+  }
+  assert.equal(channelLabel("stream"), readChannel({ReadStreams:1}));
+  assert.equal(channelLabel("recovering"), readChannel({State:"recovering"}));
+  assert.equal(channelLabel("unknown"), readChannel({}));
 });

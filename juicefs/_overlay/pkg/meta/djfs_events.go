@@ -170,6 +170,13 @@ func (w *worker) emit(ev event) error {
 }
 
 func (m *rpcMeta) events() {
+	defer func() {
+		var response rpcHTTPError
+		if !m.closing.Load() && m.conf != nil && m.conf.MountPoint != "" &&
+			errors.As(context.Cause(m.ctx), &response) && response.status == http.StatusGone {
+			logger.Errorf("Mount session lost (ESTALE). Unmount and remount %q", m.conf.MountPoint)
+		}
+	}()
 	var cursor uint64
 	var formatApplied <-chan struct{}
 	for m.ctx.Err() == nil {

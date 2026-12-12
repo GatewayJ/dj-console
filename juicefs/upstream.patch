@@ -992,7 +992,33 @@
  		nowNano := time.Now().UnixNano()
  		*result = batchCloneResult{deltas: make(ugQuotaDeltas)}
  
-@@ -6170,6 +6314,9 @@
+@@ -6025,6 +6169,25 @@
+ }
+ 
+ func (m *dbMeta) doGetFacl(ctx Context, ino Ino, aclType uint8, aclId uint32, rule *aclAPI.Rule) syscall.Errno {
++	if ino != 0 && aclId == aclAPI.None && m.canReadMountNode(ctx) && ctx.Value(txMaxRetryKey{}) == nil {
++		// Read the current inode before consulting the immutable rule by ID.
++		// If the rule is new to this mount, read both again in one transaction.
++		var attr Attr
++		if st := m.doGetAttr(ctx, ino, &attr); st != 0 {
++			return st
++		}
++		id := getAttrACLId(&attr, aclType)
++		if id == aclAPI.None {
++			m.of.Update(ino, &attr)
++			return ENOATTR
++		}
++		if cached := m.aclCache.Get(id); cached != nil {
++			m.of.Update(ino, &attr)
++			*rule = *cached
++			return 0
++		}
++	}
++
+ 	return errno(m.roTxn(ctx, func(s *xorm.Session) error {
+ 		if aclId == aclAPI.None {
+ 			attr := &Attr{}
+@@ -6170,6 +6333,9 @@
  }
  
  func (m *dbMeta) getDirFetcher() dirFetcher {

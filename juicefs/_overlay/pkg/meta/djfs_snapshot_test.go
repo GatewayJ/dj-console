@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -50,6 +51,7 @@ func TestDJFSMountSnapshotPrivate(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, serverRequest(s, "POST", "/private-request-name", key, nil).Code)
 	s.mu.Lock()
 	h := s.workers[key]
+	h.w.activity.sid.Store(7) // The in-memory test backend does not assign a native SID.
 	s.mu.Unlock()
 	h.lease.mu.Lock()
 	deadline := h.lease.deadline
@@ -67,6 +69,29 @@ func TestDJFSMountSnapshotPrivate(t *testing.T) {
 	require.Equal(t, "Lookup", snap.Operations[0].Name)
 	require.Equal(t, uint64(1), snap.Operations[0].Failures)
 	require.Len(t, snap.VolumeOperations["volume"], 1)
+	readView := func(query string) djfsmonitor.Snapshot {
+		t.Helper()
+		out := serverRequest(s, "GET", "/snapshot?"+query, "", nil)
+		require.Equal(t, http.StatusOK, out.Code)
+		var view djfsmonitor.Snapshot
+		require.NoError(t, json.Unmarshal(out.Body.Bytes(), &view))
+		return view
+	}
+	summary := readView("view=summary")
+	require.Equal(t, snap.Operations[0].Calls, summary.Operations[0].Calls)
+	require.Empty(t, summary.Sessions)
+	require.Empty(t, summary.VolumeOperations)
+	require.Equal(t, "volume", summary.Channels[snap.Sessions[0].Ref].Volume)
+	page := readView("view=sessions&ref=" + snap.Sessions[0].Ref)
+	require.Equal(t, snap.Sessions, page.Sessions)
+	require.Empty(t, page.VolumeOperations)
+	require.Empty(t, readView("view=sessions&ref=missing").Sessions)
+	selected := readView("view=sessions&volume=volume&sid=" + strconv.FormatUint(snap.Sessions[0].SID, 10))
+	require.Equal(t, snap.Sessions, selected.Sessions)
+	require.Equal(t, []string{snap.Sessions[0].Ref}, selected.LinkedRefs)
+	operations := readView("view=operations&volume=volume")
+	require.Equal(t, snap.VolumeOperations["volume"][0].Calls, operations.VolumeOperations["volume"][0].Calls)
+	require.Empty(t, operations.Sessions)
 	raw := serverRequest(s, "GET", "/snapshot", "", nil).Body.String()
 	for _, secret := range []string{key, "db/volume", "private", "credential", "data-key", "worker-secret"} {
 		require.NotContains(t, raw, secret)
@@ -171,7 +196,7 @@ func BenchmarkDJFSObserveSnapshot1000(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		s.snapshot(httptest.NewRecorder())
+		s.snapshot(httptest.NewRecorder(), nil)
 	}
 }
 

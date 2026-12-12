@@ -7,7 +7,7 @@ import { useMonitoring } from "../monitor/useMonitoring.js";
 import RpcPanel from "../monitor/RpcPanel.vue";
 import { serviceStatus } from "../monitor/metrics.js";
 const props = defineProps({ data: Object, volume: String });
-const {data: monitor, error: monitorError} = useMonitoring(() => props.volume);
+const {data: monitor, error: monitorError} = useMonitoring(() => new URLSearchParams({view:"operations", volume:props.volume}).toString());
 const rates = computed(() => {
   const fmt = (key, fn) =>
     props.data.performance.values?.[key] == null

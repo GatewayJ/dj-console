@@ -34,16 +34,25 @@ export function stsStatus(s, at) {
   return "最近签发成功";
 }
 
+const channels = {
+  direct: "HTTPS 直达", local: "Unix Socket", proxy: "Console 转发", rpc: "普通 RPC",
+  recovering: "恢复中", stream: "读取长连接", unknown: "未采集",
+};
+
+export function channelLabel(channel) {
+  return channel.split("+").map(key => channels[key]).join(" / ");
+}
+
 export function readChannel(s) {
   if (!s) return "—";
-  if (s.State === "recovering") return "恢复中";
+  if (s.State === "recovering") return channels.recovering;
   const m = s.Metadata;
-  if (!m) return s.ReadStreams ? "读取长连接" : "未采集";
+  if (!m) return s.ReadStreams ? channels.stream : channels.unknown;
   return [
-    m.DirectReads && "HTTPS 直达",
-    m.LocalReads && "Unix Socket",
-    m.ProxyReads && "Console 转发",
-  ].filter(Boolean).join(" / ") || "普通 RPC";
+    m.DirectReads && channels.direct,
+    m.LocalReads && channels.local,
+    m.ProxyReads && channels.proxy,
+  ].filter(Boolean).join(" / ") || channels.rpc;
 }
 
 export function lastActivity(s) {

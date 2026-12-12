@@ -23,6 +23,7 @@ import (
 )
 
 type server struct {
+	artifacts        clientArtifactCache
 	startedAt        time.Time
 	externalMetadata bool
 	mounts           mountRegistry

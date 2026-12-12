@@ -53,7 +53,7 @@ Console 使用 `object_storage` 中对应服务的账号调用 STS AssumeRole，
 
 Console 重启后，挂载客户端使用原卷 Token 和会话 ID 自动恢复连接。Metadata Server 保留原 JuiceFS 会话、打开的文件和文件锁。重启期间尚未发出的请求会等待连接恢复。已经发出、执行结果未知的修改会向调用方返回 `EIO`。单个元数据 RPC 的请求体上限为 64 MiB，超过上限会返回 `E2BIG`。文件内容直接通过 S3 传输。
 
-恢复需要原 Metadata Server 仍在运行、卷连接和签发密钥有效，并且新 Console 可以读取同一个私有目录。目录由 `-mount-state-dir` 指定，要求服务账号拥有该目录且权限为 `0700`。默认目录位于系统临时目录，名称由服务账号和配置文件路径确定。Metadata Server 在最后一个客户端请求结束后保留会话 90 秒。会话到期或 Metadata Server 退出时，原挂载的后续元数据请求会返回 `ESTALE`，此时需要重新挂载。
+恢复需要原 Metadata Server 仍在运行、卷连接和签发密钥有效，并且新 Console 可以读取同一个私有目录。目录由 `-mount-state-dir` 指定，要求服务账号拥有该目录且权限为 `0700`。默认目录位于系统临时目录，名称由服务账号和配置文件路径确定。Metadata Server 在最后一个客户端请求结束后保留会话 90 秒。会话到期或 Metadata Server 退出时，原挂载的后续元数据请求会返回 `ESTALE`。停止使用这个挂载的应用，卸载原挂载点，按连接指南使用卷 Token 重新挂载，然后重新打开文件并获取应用需要的文件锁。已经成功执行 `fsync` 的文件可在新挂载上读取。
 
 ### 管理挂载凭证
 
@@ -78,6 +78,8 @@ Console 重启后，挂载客户端使用原卷 Token 和会话 ID 自动恢复�
 
 在具备 PostgreSQL、MinIO、FUSE 和 Chromium 的测试环境中，执行 `make smoke-monitor` 会创建临时卷，验证双挂载、会话恢复、CLI 下载、Token 管理和界面展示。可用 `MINIO_BIN` 指定服务程序，用 `DJFS_TEST_CLIENT_IMAGE` 指定带 Python 和 FUSE 的本地 Docker 镜像。设置 `DJFS_TEST_POOL_LIMIT=16` 可验证独立管理的元数据服务。
 
+总览页面请求 `GET /api/monitoring?view=summary`。会话页使用 `view=sessions&offset=0&limit=50`，每页最多 100 条。按卷请求 `view=operations&volume=<卷名>` 可以检查 RPC 操作。原有 `GET /api/monitoring` 继续提供完整快照。分页请求之间会话集合可能改变。
+
 ### 独立运行 Metadata Server
 
 使用同一 Unix 用户在两个终端启动以下服务，保证两者可以访问同一个私有目录。Docker 和 systemd 部署可以分别管理这两个服务。独立部署时，连接数上限由 Metadata Server 的 `-max-open-conns` 指定。
@@ -95,6 +97,8 @@ Console 重启后，挂载客户端使用原卷 Token 和会话 ID 自动恢复�
 使用 `-external-meta-server` 时，Console 只连接指定目录中的 `metadata.sock`。省略该参数时，Console 在首次挂载时自动启动独立进程，使用 Console 的 `-max-open-conns` 参数。自动启动的进程连续两分钟没有挂载会话和新请求时退出。保留旧命令 `mount-worker-launcher` 和参数 `-external-mount-workers` 作为别名。
 
 ### 跨主机 HTTPS 读取
+
+多台客户端运行大量 `stat` 时，建议为 Metadata Server 配置独立 TLS 只读端口。部署后使用远程客户端访问文件，并在监控页确认对应会话显示「HTTPS 直达」。[查看 ECS 对照测量与挂载参数](docs/ecs-performance.md)
 
 默认通过 Console 端口传输 RPC。需要减少跨进程转发时，可以在启动 Metadata Server 时配置独立的 HTTPS 端口。下面的命令适用于 Console 和 Metadata Server 共用同一主机名、客户端可以访问该主机的 19121 端口的部署。将示例地址替换为服务端的实际监听地址。
 
@@ -265,6 +269,10 @@ Console 的管理任务使用项目原有的 Go SDK 和配套 CLI。在 PostgreS
 增加卷操作时，在对应 Vue 页面定义表单，在 Go 业务层校验请求并登记任务。目录、权限、文件内容和 JuiceFS 元数据的操作通过 `internal/jfsclient` 调用。直接使用 PostgreSQL 驱动的代码集中在 `internal/postgres`。前端由 Vue 模板渲染接口数据，页面切换时取消先前的读取请求。
 
 ## 验证
+
+PR 运行前端、Console 和 djfs 单元测试、压测工具的客户端版本回归、Chrome 监控分页和 Linux FUSE 恢复测试。CI 为连接池和 ACL 用例提供 PostgreSQL。FUSE 恢复用例使用独立的 PostgreSQL、MinIO 和两个真实挂载，分别检查 Console 重启和 Metadata Server 会话失效。Release 构建及产物见[下载发布版本](#下载发布版本)。
+
+本地执行 `make test` 前，可将 `DJFS_POOL_TEST_DSN` 指向有建 schema 权限的独立 PostgreSQL 测试库。使用测试账号运行 `python3 -B tests/rpc_recovery.py`，需要预先构建两个程序，并准备 Linux FUSE、`pg_config`、OpenSSL 和 `MINIO_BIN`。
 
 ```sh
 make -j8 test

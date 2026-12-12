@@ -92,6 +92,12 @@ export async function checkVolumes(browser, origin) {
     await page.locator("aside .volume").filter({ hasText: name }).click();
 
     await click("修改卷设置");
+    const guidance = dialog.getByText(/版本限制使用文件系统客户端版本/);
+    await guidance.waitFor();
+    const versionHelp = await guidance.innerText();
+    assert.ok(versionHelp.includes("例如 1.4.0"));
+    assert.ok(versionHelp.includes("已有版本限制不能清空"));
+    assert.ok(versionHelp.includes("最低版本只能提高"));
     for (const key of ["MinVersion", "MaxVersion"]) {
       const input = dialog.locator('[name="' + key + '"]'), original = await input.inputValue();
       await input.fill("");

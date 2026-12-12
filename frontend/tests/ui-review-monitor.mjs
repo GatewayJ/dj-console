@@ -44,7 +44,13 @@ async function checkSessionsAndHistory(page, origin) {
     await route.fulfill({ json });
   });
   await page.goto(origin + "/#overview");
-  await page.getByRole("heading", { name: "元数据读取通道" }).waitFor();
+  const channelHelp = "元数据修改、文件锁和 STS 凭证请求经过 Console。客户端直接读写对象存储中的文件内容。";
+  for (const name of ["元数据服务", "系统概览"]) {
+    await page.getByRole("link", { name, exact: true }).click();
+    await page.getByRole("heading", { level: 1, name, exact: true }).waitFor();
+    await page.getByRole("heading", { name: "元数据读取通道", exact: true }).waitFor();
+    await page.getByText(channelHelp, { exact: true }).waitFor();
+  }
   await page.getByRole("link", { name: "选择文件系统" }).click();
   await page.getByRole("heading", { name: "卷配置" }).waitFor();
   await page.getByRole("link", { name: "系统概览", exact: true }).click();
@@ -125,7 +131,9 @@ async function checkTablePreview(page, origin) {
     await route.fulfill({ status, json });
   });
   await page.goto(origin + "/#schema");
-  await page.getByText(/图中展示 Console 卷登记表/).waitFor();
+  const tableCount = schema.tables.length;
+  await page.getByText(`图中展示 Console 卷登记表和 ${tableCount} 张 JuiceFS 卷元数据表。`, { exact: true }).waitFor();
+  assert.equal(await page.locator("svg [data-table]").count(), tableCount + 1);
   await page.locator('[data-table="node"]').click();
   await button(page, "预览表数据").click();
   await page.getByRole("dialog", { name: "other_db.tenant.jfs_custom_node · 数据预览" }).waitFor();

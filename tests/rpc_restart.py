@@ -110,8 +110,11 @@ class ContainerConsole:
                        check=True, stdout=subprocess.DEVNULL)
 
 
-def wait_marker(path, future=None):
-    deadline = time.monotonic() + 45
+MARKER_TIMEOUT = 45
+
+
+def wait_marker(path, future=None, *, timeout=MARKER_TIMEOUT):
+    deadline = time.monotonic() + timeout
     while not path.exists():
         if (path.parent / "abort").exists():
             raise RuntimeError("restart verification interrupted")

@@ -272,7 +272,7 @@ Console 的管理任务使用项目原有的 Go SDK 和配套 CLI。在 PostgreS
 
 PR 运行前端、Console 和 djfs 单元测试、压测工具的客户端版本回归、Chrome 监控分页和 Linux FUSE 恢复测试。CI 为连接池和 ACL 用例提供 PostgreSQL。FUSE 恢复用例使用独立的 PostgreSQL、MinIO 和两个真实挂载，分别检查 Console 重启和 Metadata Server 会话失效。Release 构建及产物见[下载发布版本](#下载发布版本)。
 
-PR 的 Chrome 回归使用临时 PostgreSQL 数据库和测试卷。构建前端、Console 和 djfs 后，使用 `JUICEFS_BROWSER_SMOKE=review python3 -Bu tests/smoke.py` 验证登录、卷导航、配置保存、挂载指南、文件操作、备份、配额、监控和 ER 图。使用 `JUICEFS_BROWSER_SMOKE=1 python3 -Bu tests/smoke.py` 验证从接入卷到销毁卷的完整操作。Linux 环境另执行 `python3 -Bu tests/rpc_monitor.py`，在两个 FUSE 挂载和 MinIO 上验证浏览器中的会话恢复、Token 轮换与撤销。使用系统安装的 Chrome 时，设置 `CHROME_CHANNEL=chrome`。
+PR 的 Chrome 回归使用临时 PostgreSQL 数据库和测试卷。构建前端、Console 和 djfs 后，使用 `JUICEFS_BROWSER_SMOKE=review python3 -Bu tests/smoke.py` 验证登录、卷导航、配置保存、挂载指南、文件操作、备份、配额、监控和 ER 图。使用 `JUICEFS_BROWSER_SMOKE=1 python3 -Bu tests/smoke.py` 验证从接入卷到销毁卷的完整操作。Linux 环境另执行 `python3 -Bu tests/rpc_monitor.py`，通过两个 FUSE 挂载验证活跃数量、撤销确认和会话恢复。卸载测试卷后，浏览器执行 Token 轮换与撤销，服务重启后再次检查凭证状态。使用系统安装的 Chrome 时，设置 `CHROME_CHANNEL=chrome`。
 
 本地执行 `make test` 前，可将 `DJFS_POOL_TEST_DSN` 指向有建 schema 权限的独立 PostgreSQL 测试库。使用测试账号运行 `python3 -B tests/rpc_recovery.py`，需要预先构建两个程序，并准备 Linux FUSE、`pg_config`、OpenSSL 和 `MINIO_BIN`。
 

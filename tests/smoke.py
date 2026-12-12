@@ -153,6 +153,14 @@ def smoke():
                     script = "ui-review.mjs"
                     admin.call("session", {"Name": "owner", "Password": admin_password})
                     admin.wait(admin.call("volumes", dict(conn, Mode="attach"), 201))
+                    features = f"volumes/{a}/features"
+                    minimum = admin.call(features)["MinClientVersion"]
+                    downgrade = subprocess.run([CLI, "config", "--yes", "--min-client-version", "0.0.0", meta],
+                                               env=pgenv, capture_output=True, text=True, timeout=15)
+                    assert downgrade.returncode != 0
+                    assert f"cannot lower min-client-version from {minimum} to 0.0.0" in downgrade.stderr
+                    assert admin.call(features)["MinClientVersion"] == minimum
+                    print("PASS djfs rejected a lower minimum client version and preserved the PostgreSQL volume setting", flush=True)
                     # Keep Console available while a separate registered volume loses its database.
                     psql = [pgdir / "psql", "-X", "-v", "ON_ERROR_STOP=1", "-h", d,
                             "-p", str(pgport), "-U", "tester", "-d", "postgres", "-c"]

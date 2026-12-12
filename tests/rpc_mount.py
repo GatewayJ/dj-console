@@ -249,7 +249,7 @@ def verify_mounts(root, cleanup, cert, tokenfile, uri, reference):
 
 
 def docker_client(image, binary, options, args, env=None, script="rpc_mount.py", *,
-                  network="host", capture=False):
+                  network="host", capture=False, timeout=None):
     # docker run leaves its container running if the local command times out.
     # Remove only the container whose ID Docker wrote for this invocation.
     with tempfile.TemporaryDirectory() as tmp:
@@ -263,8 +263,10 @@ def docker_client(image, binary, options, args, env=None, script="rpc_mount.py",
             *(["-e", "DJFS_LOCAL_READ=0"] if os.getenv("DJFS_LOCAL_READ") == "0" else []), *options,
             "--user", "0:0", "--entrypoint", "python3", image, "/tests/" + script, *args,
         ]
+        if timeout is None:
+            timeout = 600 if network != "host" else 180
         try:
-            return subprocess.run(command, check=True, env=env, timeout=600 if network != "host" else 180,
+            return subprocess.run(command, check=True, env=env, timeout=timeout,
                                   stdout=subprocess.PIPE if capture else None).stdout
         except BaseException:
             if cid.is_file() and cid.read_text().strip():

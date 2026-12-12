@@ -26,6 +26,7 @@ const writable = ref(true),
   tenant = ref(""),
   meta = ref(""),
   password = ref(""),
+  clearPassword = ref(false),
   endpoint = ref(""),
   bucket = ref(""),
   ak = ref(""),
@@ -101,6 +102,7 @@ async function submit() {
       form.MountAccess = writable.value ? "read-write" : "read-only";
       form.DirectoryQuota = directoryQuota.value;
     } else if (!isNew) Object.assign(form, { MetaURL: meta.value, Password: password.value });
+    if (edit && clearPassword.value) Object.assign(form, { Password: "", ClearPassword: true });
     if (isNew && defaults.data.value.Endpoints?.length) form.Endpoint = endpoint.value;
     else if (edit && defaults.data.value.canFormat)
       Object.assign(form, {
@@ -233,7 +235,8 @@ const d = defaults.data,
         required
         placeholder="postgres://user@host:5432/database?sslmode=require"
       />
-      <SecretField label="数据库密码" name="Password" v-model="password" initially-hidden />
+      <SecretField label="数据库密码" name="Password" v-model="password" :disabled="edit && clearPassword" :placeholder="edit ? '留空保留当前密码' : ''" initially-hidden />
+      <label v-if="edit"><input type="checkbox" v-model="clearPassword" /> 清除当前数据库密码</label>
     </template>
     <label v-if="isNew && d.Endpoints?.length">
       对象存储

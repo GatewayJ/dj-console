@@ -79,7 +79,7 @@ func (s *server) reloadDeployment(ctx context.Context, raw []byte, expectedRevis
 	for _, name := range s.services.Volumes() {
 		oldProfile, err := s.lookupLocked(name)
 		newProfile, rebindErr := next.lookupLocked(name)
-		if err != nil || rebindErr != nil || oldProfile != newProfile {
+		if err != nil || rebindErr != nil || !oldProfile.Equal(newProfile) {
 			return false, fmt.Errorf("请先停止卷 %s 的访问服务，再修改卷连接", name)
 		}
 	}
@@ -96,7 +96,7 @@ func (s *server) reloadDeployment(ctx context.Context, raw []byte, expectedRevis
 	s.closeMountsIf(func(m *mountSession) bool {
 		oldProfile, e1 := s.lookupLocked(m.setting.Name)
 		newProfile, e2 := next.lookupLocked(m.setting.Name)
-		if e1 != nil || e2 != nil || oldProfile != newProfile {
+		if e1 != nil || e2 != nil || !oldProfile.Equal(newProfile) {
 			return true
 		}
 		binding, e := next.createDefaults.MountStorage(m.setting.Storage, m.setting.Bucket, m.setting.Shards)

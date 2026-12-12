@@ -1,6 +1,7 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,24 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	var original statestore.Connection
+	var previous filesystem.Profile
+	if in.Mode == "update" {
+		s.mu.Lock()
+		original = s.records.Connections[p.Name]
+		previous, err = s.lookupLocked(p.Name)
+		s.mu.Unlock()
+		if err != nil {
+			return "", err
+		}
+		if err = preserveConnection(&p, original.Profile, uri); err != nil {
+			return "", err
+		}
+		if err = updatePassword(&p, previous, in.ClearPassword); err != nil {
+			return "", err
+		}
+	}
+	var uuid string
 	var historyStart int
 	if in.Mode == "attach" {
 		s.mu.Lock()
@@ -28,9 +47,21 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 		if exists {
 			return "", errors.New("卷名已存在")
 		}
+	}
+	if in.Mode == "attach" || in.Mode == "update" {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if _, err = s.runtime.SDK(ctx, p, jfsclient.Request{Operation: "status"}); err != nil {
+		uuid, err = s.connectionUUID(ctx, p)
+		if err == nil && in.Mode == "update" {
+			expected := original.VolumeUUID
+			if expected == "" && profileEndpoint(p) != profileEndpoint(previous) {
+				expected, err = s.connectionUUID(ctx, previous)
+			}
+			if err == nil && expected != "" && uuid != expected {
+				err = errors.New("目标卷 UUID 与原卷不符")
+			}
+		}
+		if err != nil {
 			return "", err
 		}
 	}
@@ -45,6 +76,9 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 	}) {
 		return "", errors.New("验证连接期间该卷已销毁")
 	}
+	if _, pending := s.records.Destroys[p.Name]; pending {
+		return "", errors.New("卷有待完成的销毁操作")
+	}
 	prev, exists := s.records.Connections[p.Name]
 	if in.Mode == "update" {
 		if !exists {
@@ -53,8 +87,8 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 		if slices.Contains(s.services.Volumes(), p.Name) {
 			return "", errors.New("请先停止该卷的访问服务，再更新连接")
 		}
-		if err := preserveConnection(&p, prev.Profile, uri); err != nil {
-			return "", err
+		if !bytes.Equal(prev.Secret, original.Secret) {
+			return "", errors.New("卷连接已变更，请刷新后重试")
 		}
 	} else if exists && in.Mode == "format" && prev.Profile.ScopedS3 {
 		if id, err := s.resumeFormatLocked(&p, prev.Profile, in.PasswordTicket); err != nil || id != "" {
@@ -86,7 +120,7 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	connection := statestore.Connection{Profile: p, Secret: s.cipher.Seal(nil, nil, secret, []byte(p.Name))}
+	connection := statestore.Connection{VolumeUUID: uuid, Initialized: prev.Initialized, Profile: p, Secret: s.cipher.Seal(nil, nil, secret, []byte(p.Name))}
 	if err = s.store.Register(ctx, connection); err != nil {
 		return "", err
 	}
@@ -94,7 +128,9 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 	j := s.newJob(p.Name, action{Op: in.Mode})
 	switch in.Mode {
 	case "update":
-		s.closeMountsIf(func(m *mountSession) bool { return m.setting.Name == p.Name })
+		if !p.Equal(previous) {
+			s.closeMountsIf(func(m *mountSession) bool { return m.setting.Name == p.Name })
+		}
 		j.Action = "connection-update"
 		j.Detail = "已更新卷连接"
 	case "attach":
@@ -109,4 +145,16 @@ func (s *server) connect(ctx context.Context, in externalInput) (string, error) 
 		s.runJob(p, j, action{Op: "format"})
 	}
 	return j.ID, nil
+}
+
+func (s *server) connectionUUID(ctx context.Context, p filesystem.Profile) (string, error) {
+	raw, err := s.runtime.SDK(ctx, p, jfsclient.Request{Operation: "status"})
+	if err != nil {
+		return "", err
+	}
+	var status struct{ Setting struct{ UUID string } }
+	if json.Unmarshal(raw, &status) != nil || status.Setting.UUID == "" {
+		return "", errors.New("无法核对卷 UUID")
+	}
+	return status.Setting.UUID, nil
 }

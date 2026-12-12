@@ -15,8 +15,6 @@ import (
 
 func (s *server) manageVolume(ctx context.Context, p filesystem.Profile, id string, a action) (string, error) {
 	switch a.Op {
-	case "destroy":
-		return s.runtime.Command(ctx, p, a.Op, "destroy", "--yes", p.MetaURL, a.UUID)
 	case "rotate-storage":
 		return "", s.runtime.ConfigureStorage(ctx, p, jfsclient.StorageUpdate{MetaURL: p.MetaURL, AccessKey: a.AccessKey, SecretKey: a.SecretKey})
 	case "tier-config":

@@ -14,6 +14,7 @@ import (
 )
 
 type action struct {
+	cleanupOnly                                                                                                      bool
 	TargetVolume                                                                                                     string
 	Options                                                                                                          jfsclient.FileOptions
 	Destination, UUID, MinVersion, MaxVersion, BackupFormat, TargetURL, TargetPassword, Bucket, AccessKey, SecretKey string

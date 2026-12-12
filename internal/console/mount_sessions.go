@@ -47,7 +47,7 @@ func (s *server) publishMount(id string, m *mountSession, profile filesystem.Pro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current, err := s.lookupLocked(profile.Name)
-	if err != nil || current != profile || m.process.Err() != nil {
+	if err != nil || !current.Equal(profile) || m.process.Err() != nil {
 		return false
 	}
 	s.mounts.sessions.Store(id, m)

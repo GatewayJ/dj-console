@@ -55,7 +55,7 @@ func (s *server) changeMountToken(revoke bool) http.HandlerFunc {
 		defer cancel()
 		s.mu.Lock()
 		current, err := s.lookupLocked(p.Name)
-		if err != nil || current != p {
+		if err != nil || !current.Equal(p) {
 			s.mu.Unlock()
 			problem(w, 409, "卷连接已变更，请刷新挂载指南")
 			return

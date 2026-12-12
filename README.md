@@ -239,7 +239,7 @@ bin/juicefs-console -config /etc/juicefs-console/console.json -juicefs /usr/loca
 - 在「挂载客户端」选择会话查看详情。部署配置可在对应卷设置绝对路径 `local_mount`。服务核对挂载点、进程和卷 UUID 后，允许采样、预热、检查或清除缓存并生成诊断包。其他主机的原生挂载显示需要在客户端执行的 CLI 命令。
 - 在「维护」修改对象存储凭证、管理存储分层、按 UUID 销毁卷，或者检查文件一致性、管理回收站、清理孤立对象、合并分片以及备份元数据。备份验证使用 CLI 将备份导入临时 Badger 目录并读取卷状态，需要 CLI 包含 Badger 驱动。元数据备份和对象内容需要分别保存。
 - 在「监控记录」查看本次运行中最近七天内的 96 次容量采样。可配置 `-prometheus` 及 `JFS_CONSOLE_PROMETHEUS_TOKEN` 读取挂载客户端的速率与延迟。
-- 销毁成功后，Console 自动移除该卷的连接并刷新文件系统列表。销毁失败时保留连接。顶部「操作记录」可按卷名查询本次运行的任务，包括已销毁的卷。每个卷同时执行一项管理任务。重启后任务、监控采样和恢复进度重新开始记录。
+- 销毁成功后，Console 清理为该卷签发的 MinIO 账号、PostgreSQL schema 和独立角色，然后移除卷连接。清理中断时保留卷连接和销毁记录。重启后，Console 核对原卷 UUID 和元数据状态，继续清理已销毁卷的资源。原卷仍然存在时，需要管理员重新确认销毁。顶部「操作记录」可按卷名查询本次运行的任务，包括已销毁的卷。每个卷同时执行一项管理任务。重启后任务、监控采样和恢复进度重新开始记录。
 
 Console 的管理任务使用项目原有的 Go SDK 和配套 CLI。在 PostgreSQL 卷上执行这些任务时，Console 主机需要能够访问该卷的数据库和对象存储。使用 Token 挂载的客户端只需要访问 Console 的 HTTPS 地址和对应的对象存储。[Go SDK 文档](https://juicefs.com/docs/community/deployment/go_sdk/) · [CLI 文档](https://juicefs.com/docs/community/command_reference/)
 
@@ -264,6 +264,7 @@ Console 的管理任务使用项目原有的 Go SDK 和配套 CLI。在 PostgreS
 make -j8 test
 make -j8 smoke
 make -j8 smoke-ui
+make -j8 smoke-lifecycle
 ```
 
 镜像构建完成后，在项目根目录执行 `bash tests/container.sh dj-console:local`。测试会启动独立的 PostgreSQL，检查 HTTPS、Vue 页面资源、管理员登录、JuiceFS CLI 和状态表，并在结束时清理测试容器。在 GitHub Actions 中手动运行 **Verify Console image** 可分别验证 Linux amd64 和 arm64。

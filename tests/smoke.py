@@ -241,7 +241,10 @@ def smoke():
             else:
                 job = admin.call("volumes", dict(conn, Mode="attach"), 201)
                 assert admin.call("jobs/" + job["id"])["State"] == "succeeded"
-            admin.call(f"volumes/{a}/connection", {k:v for k,v in conn.items() if k != "Name"}, method="PUT")
+            update = {"Tenant": conn["Tenant"], "MetaURL": meta}
+            admin.call(f"volumes/{a}/connection", update, method="PUT")
+            admin.call(f"volumes/{a}/connection", dict(update, Password="incorrect"), code=400, method="PUT")
+            admin.call(f"volumes/{a}/connection", dict(update, ClearPassword=True), code=400, method="PUT")
             def view(path): return admin.call("volumes/"+a+"/"+path)
             guide_route = "volumes/"+a+"/mount-guide"
             API("http://"+addr).call(guide_route, code=401)

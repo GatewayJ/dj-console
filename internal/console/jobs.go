@@ -35,6 +35,9 @@ func (s *server) start(name string, a action) (string, error) {
 	if s.busyLocked(name) {
 		return "", errJobBusy
 	}
+	if pending, ok := s.records.Destroys[name]; ok && (a.Op == "format" || a.Op == "destroy" && a.UUID != pending.UUID) {
+		return "", errors.New("卷有待完成的销毁操作，请核对原 UUID")
+	}
 	j := s.newJob(name, a)
 	if a.Op == "sync" && a.TargetVolume != "" && a.TargetVolume != name {
 		if _, err := s.lookupLocked(a.TargetVolume); err != nil {

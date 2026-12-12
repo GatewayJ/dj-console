@@ -28,16 +28,17 @@ func body(w http.ResponseWriter, r *http.Request, v any) bool {
 	}
 	return true
 }
+func (s *server) authenticatedLocked(r *http.Request) bool {
+	c, err := r.Cookie("jfs_session")
+	return err == nil && s.sessions[sha256.Sum256([]byte(c.Value))].After(time.Now())
+}
+
 func (s *server) require(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		c, e := r.Cookie("jfs_session")
-		var expiry time.Time
-		if e == nil {
-			s.mu.Lock()
-			expiry = s.sessions[sha256.Sum256([]byte(c.Value))]
-			s.mu.Unlock()
-		}
-		if !expiry.After(time.Now()) {
+		s.mu.Lock()
+		authenticated := s.authenticatedLocked(r)
+		s.mu.Unlock()
+		if !authenticated {
 			problem(w, 401, "请登录管理控制台")
 			return
 		}
@@ -109,8 +110,8 @@ func (s *server) apiHandler(mux *http.ServeMux) http.Handler {
 			}
 		}
 		switch pattern {
-		case "GET /api/client-binary", "GET /api/client-binary/info":
-			// The CLI path is fixed at startup. A download must not block a reload.
+		case "GET /api/client-binary", "GET /api/client-binary/info", "GET /api/volumes/{name}/files", "POST /api/volumes/{name}/files":
+			// Transfers capture their volume identity before SDK I/O.
 		case "PUT /api/config", "POST /api/config/reload", "POST /api/volumes/{name}/mount-token/rotate", "POST /api/volumes/{name}/mount-token/revoke":
 			s.configGate.Lock()
 			defer s.configGate.Unlock()

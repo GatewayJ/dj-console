@@ -952,6 +952,7 @@
           "meta": {"type": "string"},
           "host": {"type": "string"},
           "bucket": {"type": "string"},
+          "pendingDestroyUUID": {"type": "string"},
           "localMount": {"type": "string"},
           "canEdit": {"type": "boolean"},
           "canFormat": {"type": "boolean"},
@@ -967,6 +968,7 @@
           "MetaURL": {"type": "string"},
           "Bucket": {"type": "string"},
           "AccessKey": {"type": "string"},
+          "ClearPassword": {"type": "boolean", "description": "清除当前连接密码"},
           "Password": {"type": "string", "format": "password"},
           "SecretKey": {"type": "string", "format": "password"}
         }

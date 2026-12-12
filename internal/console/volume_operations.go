@@ -12,6 +12,9 @@ import (
 )
 
 func (s *server) execute(ctx context.Context, p filesystem.Profile, id string, a action) (string, error) {
+	if a.Op == "destroy" {
+		return "", s.destroyVolume(ctx, p, a.UUID, a.cleanupOnly)
+	}
 	if a.Op == "format" {
 		if err := s.formatVolume(ctx, p); err != nil {
 			return "", err

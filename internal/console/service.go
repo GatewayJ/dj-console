@@ -133,6 +133,7 @@ func Serve() error {
 	if err := s.restoreMounts(ctx); err != nil {
 		return err
 	}
+	s.resumeDestroyCleanup()
 	site := &http.Server{Addr: *listen, Handler: s.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}
 	s.workers.Add(1)
 	go func() { defer s.workers.Done(); s.monitor() }()

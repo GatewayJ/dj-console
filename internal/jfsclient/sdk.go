@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/juicedata/juicefs/pkg/meta"
 	jfs "github.com/juicedata/juicefs/sdk/go"
 )
 
@@ -31,6 +32,23 @@ func SDKWorker() error {
 	var r Request
 	if err := json.NewDecoder(os.Stdin).Decode(&r); err != nil {
 		return err
+	}
+	if r.Operation == "destroy-identity" {
+		conf := meta.DefaultConf()
+		conf.ReadOnly = true
+		m := meta.NewClient(r.MetaURL, conf)
+		defer m.Shutdown()
+		f, err := m.Load(false)
+		if errors.Is(err, meta.ErrNotFormatted) {
+			return json.NewEncoder(os.Stdout).Encode(nil)
+		}
+		if err != nil {
+			return err
+		}
+		if f.Name != r.Name || f.UUID == "" {
+			return errors.New("卷身份与登记信息不符")
+		}
+		return json.NewEncoder(os.Stdout).Encode(f.UUID)
 	}
 	conf := jfs.DefaultConfig()
 	if r.CacheDir != "" && (strings.HasPrefix(r.Operation, "sdk-cache-") || r.Operation == "download" || r.Operation == "range-read") {

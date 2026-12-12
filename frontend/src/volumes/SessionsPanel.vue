@@ -13,21 +13,22 @@ import Skeleton from "../components/Skeleton.vue";
 import Modal from "../components/Modal.vue";
 const props = defineProps({ data: Object, volume: String });
 const emit = defineEmits(["action", "refresh"]);
-const { data: monitor, error: monitorError } = useMonitoring(() => props.volume);
-const byID = computed(() => new Map((monitor.value?.Sessions ?? [])
-  .filter(s => s.Metadata?.SID).map(s => [s.Metadata.SID,s])));
-const current = computed(() => byID.value.get(sid.value));
 const query = ref("");
 const page = ref(0), pageSize = 50;
 watch(query, () => { page.value = 0; });
 const clients = computed(() => (props.data.Sessions || [])
-  .filter(s => [s.HostName,s.MountPoint,s.Sid].some(value => String(value).toLowerCase().includes(query.value.toLowerCase().trim())))
-  .map(s => ({ ...s, rpc: byID.value.get(s.Sid) })));
+  .filter(s => [s.HostName,s.MountPoint,s.Sid].some(value => String(value).toLowerCase().includes(query.value.toLowerCase().trim()))));
 watch(() => clients.value.length, count => {
   page.value = Math.min(page.value, Math.max(0, Math.ceil(count / pageSize) - 1));
 });
-const visible = computed(() => clients.value.slice(page.value * pageSize, (page.value + 1) * pageSize));
-const unknown = computed(() => monitor.value?.Sessions?.filter(s => !s.Metadata?.SID).length ?? 0);
+const pageClients = computed(() => clients.value.slice(page.value * pageSize, (page.value + 1) * pageSize));
+const {data: monitor, error: monitorError} = useMonitoring(() => new URLSearchParams({
+  view: "sessions", volume: props.volume, sids: pageClients.value.map(s => s.Sid).join(","),
+}).toString());
+const byID = computed(() => new Map((monitor.value?.Sessions ?? []).map(s => [s.Metadata.SID,s])));
+const visible = computed(() => pageClients.value.map(s => ({...s, rpc:byID.value.get(s.Sid)})));
+const current = computed(() => byID.value.get(sid.value));
+const unknown = computed(() => monitor.value?.Unlinked ?? 0);
 const sessionKind = (s) => {
   if (s.rpc) return s.rpc.State === "recovering" ? "RPC · 恢复中" : "RPC · 在线";
   if (!monitor.value || unknown.value || ["offline", "unavailable"].includes(monitor.value.Status)) return "未识别";
@@ -47,16 +48,16 @@ const tools = [
   "cache-evict",
 ];
 const commands = [
-  'juicefs info "$MOUNTPOINT"',
-  'juicefs bench "$MOUNTPOINT"',
-  'juicefs compact "$MOUNTPOINT"',
-  'juicefs umount --flush "$MOUNTPOINT"',
-  'juicefs stats --count 3 "$MOUNTPOINT"',
-  'juicefs profile "$MOUNTPOINT"',
-  'juicefs debug "$MOUNTPOINT"',
-  'juicefs warmup --check "$MOUNTPOINT"',
-  'juicefs warmup "$MOUNTPOINT"',
-  'juicefs warmup --evict "$MOUNTPOINT"',
+  'djfs info "$MOUNTPOINT"',
+  'djfs bench "$MOUNTPOINT"',
+  'djfs compact "$MOUNTPOINT"',
+  'djfs umount --flush "$MOUNTPOINT"',
+  'djfs stats --count 3 "$MOUNTPOINT"',
+  'djfs profile "$MOUNTPOINT"',
+  'djfs debug "$MOUNTPOINT"',
+  'djfs warmup --check "$MOUNTPOINT"',
+  'djfs warmup "$MOUNTPOINT"',
+  'djfs warmup --evict "$MOUNTPOINT"',
 ];
 const { data: detail, error } = useResource(
   () => sid.value,
@@ -76,8 +77,9 @@ const { data: detail, error } = useResource(
 );
 function open(op) {
   const id = sid.value;
+  const target = op === "server-umount" ? detail.value.s : undefined;
   sid.value = null;
-  emit("action", op, { SID: Number(id) });
+  emit("action", op, { SID: Number(id) }, target);
 }
 </script>
 <template>

@@ -32,6 +32,14 @@ type Profile struct {
 	AccessKeyEnv    string        `json:"access_key_env,omitempty"`
 	SecretKeyEnv    string        `json:"secret_key_env,omitempty"`
 }
+
+// Equal compares persisted fields by value, including optional format settings.
+func (p Profile) Equal(other Profile) bool {
+	a, b := p.FormatOptions.TrashDays, other.FormatOptions.TrashDays
+	p.FormatOptions.TrashDays, other.FormatOptions.TrashDays = nil, nil
+	return p == other && (a == b || a != nil && b != nil && *a == *b)
+}
+
 type Credentials struct {
 	Password, AccessKey, SecretKey string
 	WriterSecret                   string `json:",omitempty"`

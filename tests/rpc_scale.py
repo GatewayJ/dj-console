@@ -47,6 +47,23 @@ def server_pid(parent):
     return children[0]
 
 
+def check_monitor_pages(f, sids):
+    def fetch(query):
+        with f.opener.open(f.origin + "/api/monitoring?" + query, timeout=12) as response:
+            return json.load(response)
+
+    summary = fetch("view=summary")
+    assert summary["Mounts"]["Active"] == len(sids)
+    assert not summary["Mounts"].get("Sessions")
+    actual = []
+    for offset in range(0, len(sids), 50):
+        page = fetch(f"view=sessions&limit=50&offset={offset}")
+        assert page["Total"] == len(sids) and page["Offset"] == offset
+        assert len(page["Sessions"]) == min(50, len(sids) - offset)
+        actual.extend(row["Metadata"]["SID"] for row in page["Sessions"])
+    assert sorted(actual) == sids, "monitor pagination lost or duplicated a live SID"
+
+
 def verify(binary, count, pool_limit, args):
     os.environ["DJFS_TEST_POOL_LIMIT"] = str(pool_limit)
     max_connections = pool_limit + 8
@@ -94,6 +111,7 @@ def verify(binary, count, pool_limit, args):
             wait_until(marker.exists)
             ids = sorted(json.loads(marker.read_text()))
             assert len(set(ids)) == len(ids) == count and ids == sessions()
+            check_monitor_pages(f, ids)
             peak = max(peak, connections())
             print(f"{count} live FUSE mounts match {count} distinct native PostgreSQL SIDs, "
                   f"metadata PID={pid}, connections={connections()}, baseline={base}", flush=True)

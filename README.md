@@ -1,6 +1,6 @@
 # JuiceFS 管理控制台
 
-通过 Web 管理 JuiceFS 社区版文件系统。控制台使用一个部署时指定的超级管理员账号。Go SDK 处理目录、权限、配额和挂载客户端查询，JuiceFS CLI 处理卷初始化、备份、恢复、一致性检查和垃圾回收。运行控制台无需 FUSE。
+通过 Web 管理 JuiceFS 社区版文件系统。控制台使用一个部署时指定的超级管理员账号。Go SDK 处理目录、权限、配额和挂载客户端查询，配套客户端 `djfs` 处理卷初始化、备份、恢复、一致性检查和垃圾回收。运行控制台无需 FUSE。
 
 ## 从源码构建
 
@@ -10,15 +10,21 @@
 make -j8 build
 ```
 
-执行一次 `make` 会生成 `bin/juicefs-console` 和 `bin/juicefs`。前端页面编入 Console，挂载客户端和服务端的元数据处理程序共同编入 JuiceFS v1.4.2。构建脚本校验上游模块的校验和。部署时将两个制品放在同一目录，或使用 `-juicefs` 指定配套 CLI 的路径。
+执行 `make -j8` 会生成 `bin/juicefs-console` 和 `bin/djfs`。前端页面编入 Console。配套客户端 `djfs` 基于 JuiceFS v1.4.2 构建，包含 Token 挂载和服务端元数据处理功能。构建脚本校验上游模块的校验和。部署时将两个制品放在同一目录，或使用 `-djfs` 指定配套 CLI 的路径。
+
+## 下载发布版本
+
+发布的 `djfs` 客户端支持 Linux 和 macOS 的 amd64、arm64，以及 Windows 的 amd64。需要部署 Console 时，选择包含 `juicefs-console` 和同版本 `djfs` 的 Linux 或 macOS 压缩包。下载后可使用该版本的 `SHA256SUMS` 核对文件。[GitHub Releases](https://github.com/GatewayJ/dj-console/releases)
+
+提交或更新 PR 会运行前端、Console 和配套客户端的单元测试。发布 GitHub Release 时，工作流按 Release 的标签构建程序，并将压缩包和校验文件上传到该 Release。
 
 ## 使用卷 Token 挂载
 
-在 Console 中打开 PostgreSQL 和 S3 卷的「挂载连接」，下载 Token 文件。在挂载主机上安装本项目编译的 `juicefs` 和 FUSE，信任 Console 的 HTTPS 证书，执行页面提供的命令。以下命令挂载名为 `demo-volume` 的卷。
+在 Console 中打开 PostgreSQL 和 S3 卷的「挂载连接」，下载 Token 文件。在挂载主机上安装本项目编译的 `djfs` 和 FUSE，信任 Console 的 HTTPS 证书，执行页面提供的命令。以下命令挂载名为 `demo-volume` 的卷。
 
 ```sh
 chmod 600 ./demo-volume.token
-./juicefs mount --token-file ./demo-volume.token djfs://console.example.com/demo-volume /mnt/demo
+./djfs mount --token-file ./demo-volume.token djfs://console.example.com/demo-volume /mnt/demo
 ```
 
 管理员也可以通过 `POST /api/volumes/{name}/mount-token` 获取 `Token` 和 `URL`，请求使用管理员会话 Cookie。同一卷在重新签发前重复下载的 Token 相同。签发使用 Console 的 32 字节密钥、卷名、元数据库地址和卷 UUID。重新格式化产生新的 UUID 后，需要重新获取 Token。`DJFS_TOKEN_FILE` 可以指定 Token 文件路径。
@@ -47,13 +53,13 @@ Console 使用 `object_storage` 中对应服务的账号调用 STS AssumeRole，
 
 Console 重启后，挂载客户端使用原卷 Token 和会话 ID 自动恢复连接。Metadata Server 保留原 JuiceFS 会话、打开的文件和文件锁。重启期间尚未发出的请求会等待连接恢复。已经发出、执行结果未知的修改会向调用方返回 `EIO`。单个元数据 RPC 的请求体上限为 64 MiB，超过上限会返回 `E2BIG`。文件内容直接通过 S3 传输。
 
-恢复需要原 Metadata Server 仍在运行、卷连接和签发密钥有效，并且新 Console 可以读取同一个私有目录。目录由 `-mount-state-dir` 指定，要求服务账号拥有该目录且权限为 `0700`。默认目录位于系统临时目录，名称由服务账号和配置文件路径确定。Metadata Server 在最后一个客户端请求结束后保留会话 90 秒。会话到期或 Metadata Server 退出时，原挂载的后续元数据请求会返回 `ESTALE`，此时需要重新挂载。
+恢复需要原 Metadata Server 仍在运行、卷连接和签发密钥有效，并且新 Console 可以读取同一个私有目录。目录由 `-mount-state-dir` 指定，要求服务账号拥有该目录且权限为 `0700`。默认目录位于系统临时目录，名称由服务账号和配置文件路径确定。Metadata Server 在最后一个客户端请求结束后保留会话 90 秒。会话到期或 Metadata Server 退出时，原挂载的后续元数据请求会返回 `ESTALE`。停止使用这个挂载的应用，卸载原挂载点，按连接指南使用卷 Token 重新挂载，然后重新打开文件并获取应用需要的文件锁。已经成功执行 `fsync` 的文件可在新挂载上读取。
 
 ### 管理挂载凭证
 
-「文件系统 → 连接指南」默认读取不含密码和 Token 的指南。管理员点击「下载 Token 文件」或「复制 Token」时才获取卷 Token。复制后请注意系统剪贴板和历史记录。页面显示只读或读写权限、活跃 RPC 挂载数、对象存储和 STS 配置。使用「查看配套 CLI」核对服务器提供的系统、架构、版本及 SHA-256，其他平台请从相同源码构建。数据库直连指南保留在单独的入口。
+「文件系统 → 连接指南」默认读取不含密码和 Token 的指南。管理员点击「下载 Token 文件」或「复制 Token」时才获取卷 Token。复制后请注意系统剪贴板和历史记录。页面显示只读或读写权限、活跃 RPC 挂载数、对象存储和 STS 配置。使用「查看 djfs 客户端」核对服务器提供的系统、架构、版本及 SHA-256，其他平台请从相同源码构建。数据库直连指南保留在单独的入口。
 
-重新签发或撤销 Token 会断开使用旧 Token 的所有 RPC 挂载。页面显示有活跃挂载时，管理员需要输入卷名确认。请先通知使用者保存文件并卸载。已经签发的 S3 临时凭证在到期前仍可能有效。撤销后可重新签发，原 Token 继续失效。Console 在专用 schema 的 `mount_tokens_*` 表保存卷身份摘要、随机版本和撤销状态。请随卷登记一起备份并恢复该表。旧版 Console 无法识别新版本和撤销记录，回退或恢复旧备份前应核查凭证有效性。JuiceFS 的表和对象格式保持原样。
+重新签发或撤销 Token 会断开使用旧 Token 的所有 RPC 挂载。确认弹窗会重新读取活跃挂载数量，管理员每次都需要输入完整卷名。请先通知使用者保存文件并卸载。已经签发的 S3 临时凭证在到期前仍可能有效。撤销后可重新签发，原 Token 继续失效。Console 在专用 schema 的 `mount_tokens_*` 表保存卷身份摘要、随机版本和撤销状态。请随卷登记一起备份并恢复该表。旧版 Console 无法识别新版本和撤销记录，回退或恢复旧备份前应核查凭证有效性。JuiceFS 的表和对象格式保持原样。
 
 ### 运行监控
 
@@ -72,6 +78,8 @@ Console 重启后，挂载客户端使用原卷 Token 和会话 ID 自动恢复�
 
 在具备 PostgreSQL、MinIO、FUSE 和 Chromium 的测试环境中，执行 `make smoke-monitor` 会创建临时卷，验证双挂载、会话恢复、CLI 下载、Token 管理和界面展示。可用 `MINIO_BIN` 指定服务程序，用 `DJFS_TEST_CLIENT_IMAGE` 指定带 Python 和 FUSE 的本地 Docker 镜像。设置 `DJFS_TEST_POOL_LIMIT=16` 可验证独立管理的元数据服务。
 
+总览页面请求 `GET /api/monitoring?view=summary`。会话页使用 `view=sessions&offset=0&limit=50`，每页最多 100 条。按卷请求 `view=operations&volume=<卷名>` 可以检查 RPC 操作。原有 `GET /api/monitoring` 继续提供完整快照。分页请求之间会话集合可能改变。
+
 ### 独立运行 Metadata Server
 
 使用同一 Unix 用户在两个终端启动以下服务，保证两者可以访问同一个私有目录。Docker 和 systemd 部署可以分别管理这两个服务。独立部署时，连接数上限由 Metadata Server 的 `-max-open-conns` 指定。
@@ -89,6 +97,8 @@ Console 重启后，挂载客户端使用原卷 Token 和会话 ID 自动恢复�
 使用 `-external-meta-server` 时，Console 只连接指定目录中的 `metadata.sock`。省略该参数时，Console 在首次挂载时自动启动独立进程，使用 Console 的 `-max-open-conns` 参数。自动启动的进程连续两分钟没有挂载会话和新请求时退出。保留旧命令 `mount-worker-launcher` 和参数 `-external-mount-workers` 作为别名。
 
 ### 跨主机 HTTPS 读取
+
+多台客户端运行大量 `stat` 时，建议为 Metadata Server 配置独立 TLS 只读端口。部署后使用远程客户端访问文件，并在监控页确认对应会话显示「HTTPS 直达」。[查看 ECS 对照测量与挂载参数](docs/ecs-performance.md)
 
 默认通过 Console 端口传输 RPC。需要减少跨进程转发时，可以在启动 Metadata Server 时配置独立的 HTTPS 端口。下面的命令适用于 Console 和 Metadata Server 共用同一主机名、客户端可以访问该主机的 19121 端口的部署。将示例地址替换为服务端的实际监听地址。
 
@@ -113,7 +123,7 @@ DJFS_READ_TLS_KEY=/etc/djfs/tls.key \
 
 `JUICEFS_UPSTREAM_CLI=/path/to/juicefs-1.4.2 DJFS_TEST_POOL_LIMIT=16 make benchmark-rpc` 使用原版直连挂载和 RPC 挂载访问同一临时卷，交替执行四轮测试，报告每项操作的吞吐量、P50、P95 和 P99。每次只执行一项操作，文件写入包含 `fsync`，首次读取使用另一挂载点并校验内容。使用 `python3 -B tests/rpc_benchmark.py --json` 可导出原始样本。
 
-如需量化版本变化，保留优化前的 `juicefs` 和 `juicefs-console` 两个程序。设置相同的 `JUICEFS_UPSTREAM_CLI` 后执行 `python3 -B tests/rpc_stat.py --previous /path/to/previous/bin > stat-comparison.json`。测试会启动两套独立的 Console 和 Metadata Server，轮换三种挂载的执行顺序，在同一个文件上比较原版直连、优化前 RPC、当前 RPC 的 `stat`。使用 `--workers 16` 可以测试 16 路并发，每个线程访问各自的文件。三组挂载访问相同的一组文件，吞吐量按每轮经过的时间计算。使用 `--operation getxattr` 比较扩展属性读取，使用 `--operation listdir --entries 1000` 比较列出 1,000 个文件的耗时。
+如需量化版本变化，保留上一个版本的客户端与 `juicefs-console`。设置相同的 `JUICEFS_UPSTREAM_CLI` 后执行 `python3 -B tests/rpc_stat.py --previous /path/to/previous/bin > stat-comparison.json`。测试会启动两套独立的 Console 和 Metadata Server，轮换三种挂载的执行顺序，在同一个文件上比较原版直连、优化前 RPC、当前 RPC 的 `stat`。使用 `--workers 16` 可以测试 16 路并发，每个线程访问各自的文件。三组挂载访问相同的一组文件，吞吐量按每轮经过的时间计算。使用 `--operation getxattr` 比较扩展属性读取，使用 `--operation listdir --entries 1000` 比较列出 1,000 个文件的耗时。
 
 使用 `--tls-only` 单独测量经 Console 转发的 HTTPS 只读请求。`--direct-read` 启用独立 HTTPS 端口并检查该端口是否有双向流量。`--isolated-network` 创建内部 Docker 网桥和两个独立的网络命名空间，`--one-way-delay-ms 0.5` 在两个方向各增加 0.5 毫秒延迟。`--rate-mbit 10` 将两个方向的带宽分别限制为 10 Mbit/s。这些参数也适用于 `tests/rpc_scale.py`。使用 `--check-visibility` 在测速前检查原版直连修改文件后 RPC 挂载能否立即看到变化，运行该检查的客户端需具有 Linux root 权限，以便测试不同用户访问同一路径。
 
@@ -121,7 +131,7 @@ DJFS_READ_TLS_KEY=/etc/djfs/tls.key \
 
 ## 使用 Docker 部署
 
-在项目根目录执行以下命令。Docker 会从源码构建 Console，并将配套的 JuiceFS v1.4.2 CLI 编入运行镜像。支持 Linux amd64 和 arm64。PostgreSQL 和对象存储由外部服务提供。
+在项目根目录执行以下命令。Docker 会从源码构建 Console，并将 `djfs` 安装到运行镜像。支持 Linux amd64 和 arm64。PostgreSQL 和对象存储由外部服务提供。
 
 ```sh
 make -j8 image
@@ -205,13 +215,13 @@ curl --cacert config/tls.crt https://localhost:19120/
 - **挂载权限**。选择独立账号建卷时可勾选「写入文件」和「管理目录配额」。默认允许读写文件，目录配额需要单独授权。只读挂载使用只读存储凭证。整卷容量、inode 上限和卷设置由 Console 管理账号修改。现有卷沿用创建时的权限。
 - **独立密码**。使用部署指定的 PostgreSQL 和所选对象存储。Console 复用 `postgres.console` 的账号和连接设置，在同一 PostgreSQL 实例的业务数据库中创建挂载账号。该服务账号需要 PostgreSQL 的 `CREATEROLE`、业务数据库的 `CREATE`，以及可转授的 `CONNECT`。挂载账号获得数据库的 `CONNECT` 和专属 schema 的 `USAGE`。表由 Console 管理账号持有。在专用业务数据库检查其他业务 schema 和 `public` 的 `PUBLIC` 授权，新账号若能访问其他业务 schema，创建将终止。挂载使用的对象存储账号只能访问自己桶的卷前缀，写权限由建卷选项决定。在创建表单填写卷名后，可以查看生成的独立挂载密码；创建后可以在连接指南再次查看。Console 创建的卷名和租户名支持 3 至 40 个小写字母、数字或连字符，首尾须为字母或数字。接入已有卷时，卷名可使用 JuiceFS v1.4.2 支持的 3 至 63 个字符。
 - **升级旧状态表**。升级前下载需要保留的备份和诊断包，完成进行中的恢复。首次启动将旧表中的卷登记和加密凭证迁移到新结构，清除旧任务、采样、备份、诊断包和恢复记录。迁移在一个 PostgreSQL 事务中完成。
-- **从旧目录迁移**。停止旧服务，复制原有 `connections.key` 到配置指定的 `key_file`，将管理员密码填入配置文件。使用新二进制运行 `juicefs-console -config /etc/juicefs-console/console.json -juicefs /usr/local/bin/juicefs -import-state /var/lib/juicefs-console`，从旧目录的 `records.json` 导入卷登记和加密凭证。以正常参数启动并验证后归档旧目录。备份 PostgreSQL 与独立保存的加密密钥。
+- **从旧目录迁移**。停止旧服务，复制原有 `connections.key` 到配置指定的 `key_file`，将管理员密码填入配置文件。使用新二进制运行 `juicefs-console -config /etc/juicefs-console/console.json -djfs /usr/local/bin/djfs -import-state /var/lib/juicefs-console`，从旧目录的 `records.json` 导入卷登记和加密凭证。以正常参数启动并验证后归档旧目录。备份 PostgreSQL 与独立保存的加密密钥。
 
 启动命令如下。
 
 ```sh
 make -j8 build
-bin/juicefs-console -config /etc/juicefs-console/console.json -juicefs /usr/local/bin/juicefs
+bin/juicefs-console -config /etc/juicefs-console/console.json -djfs /usr/local/bin/djfs
 ```
 
 默认地址为 <http://127.0.0.1:19120>。公网访问可以使用 HTTPS 反向代理，也可以设置 `-listen :8443 -tls-cert cert.pem -tls-key key.pem`。修改管理员账号或密码后重启服务，已有网页会话随之失效。
@@ -239,7 +249,7 @@ bin/juicefs-console -config /etc/juicefs-console/console.json -juicefs /usr/loca
 - 在「挂载客户端」选择会话查看详情。部署配置可在对应卷设置绝对路径 `local_mount`。服务核对挂载点、进程和卷 UUID 后，允许采样、预热、检查或清除缓存并生成诊断包。其他主机的原生挂载显示需要在客户端执行的 CLI 命令。
 - 在「维护」修改对象存储凭证、管理存储分层、按 UUID 销毁卷，或者检查文件一致性、管理回收站、清理孤立对象、合并分片以及备份元数据。备份验证使用 CLI 将备份导入临时 Badger 目录并读取卷状态，需要 CLI 包含 Badger 驱动。元数据备份和对象内容需要分别保存。
 - 在「监控记录」查看本次运行中最近七天内的 96 次容量采样。可配置 `-prometheus` 及 `JFS_CONSOLE_PROMETHEUS_TOKEN` 读取挂载客户端的速率与延迟。
-- 销毁成功后，Console 自动移除该卷的连接并刷新文件系统列表。销毁失败时保留连接。顶部「操作记录」可按卷名查询本次运行的任务，包括已销毁的卷。每个卷同时执行一项管理任务。重启后任务、监控采样和恢复进度重新开始记录。
+- 销毁成功后，Console 清理为该卷签发的 MinIO 账号、PostgreSQL schema 和独立角色，然后移除卷连接。清理中断时保留卷连接和销毁记录。重启后，Console 核对原卷 UUID 和元数据状态，继续清理已销毁卷的资源。原卷仍然存在时，需要管理员重新确认销毁。顶部「操作记录」可按卷名查询本次运行的任务，包括已销毁的卷。每个卷同时执行一项管理任务。重启后任务、监控采样和恢复进度重新开始记录。
 
 Console 的管理任务使用项目原有的 Go SDK 和配套 CLI。在 PostgreSQL 卷上执行这些任务时，Console 主机需要能够访问该卷的数据库和对象存储。使用 Token 挂载的客户端只需要访问 Console 的 HTTPS 地址和对应的对象存储。[Go SDK 文档](https://juicefs.com/docs/community/deployment/go_sdk/) · [CLI 文档](https://juicefs.com/docs/community/command_reference/)
 
@@ -260,26 +270,33 @@ Console 的管理任务使用项目原有的 Go SDK 和配套 CLI。在 PostgreS
 
 ## 验证
 
+PR 运行前端、Console 和 djfs 单元测试、压测工具的客户端版本回归、Chrome 监控分页和 Linux FUSE 恢复测试。CI 为连接池和 ACL 用例提供 PostgreSQL。FUSE 恢复用例使用独立的 PostgreSQL、MinIO 和两个真实挂载，分别检查 Console 重启和 Metadata Server 会话失效。Release 构建及产物见[下载发布版本](#下载发布版本)。
+
+PR 的 Chrome 回归使用临时 PostgreSQL 数据库和测试卷。构建前端、Console 和 djfs 后，使用 `JUICEFS_BROWSER_SMOKE=review python3 -Bu tests/smoke.py` 验证登录、卷导航、配置保存、挂载指南、文件操作、备份、配额、监控和 ER 图。使用 `JUICEFS_BROWSER_SMOKE=1 python3 -Bu tests/smoke.py` 验证从接入卷到销毁卷的完整操作。Linux 环境另执行 `python3 -Bu tests/rpc_monitor.py`，通过两个 FUSE 挂载验证活跃数量、撤销确认和会话恢复。卸载测试卷后，浏览器执行 Token 轮换与撤销，服务重启后再次检查凭证状态。使用系统安装的 Chrome 时，设置 `CHROME_CHANNEL=chrome`。
+
+本地执行 `make test` 前，可将 `DJFS_POOL_TEST_DSN` 指向有建 schema 权限的独立 PostgreSQL 测试库。使用测试账号运行 `python3 -B tests/rpc_recovery.py`，需要预先构建两个程序，并准备 Linux FUSE、`pg_config`、OpenSSL 和 `MINIO_BIN`。
+
 ```sh
 make -j8 test
 make -j8 smoke
 make -j8 smoke-ui
+make -j8 smoke-lifecycle
 ```
 
-镜像构建完成后，在项目根目录执行 `bash tests/container.sh dj-console:local`。测试会启动独立的 PostgreSQL，检查 HTTPS、Vue 页面资源、管理员登录、JuiceFS CLI 和状态表，并在结束时清理测试容器。在 GitHub Actions 中手动运行 **Verify Console image** 可分别验证 Linux amd64 和 arm64。
+镜像构建完成后，在项目根目录执行 `bash tests/container.sh dj-console:local`。测试会启动独立的 PostgreSQL，检查 HTTPS、Vue 页面资源、管理员登录、`djfs` 和状态表，并在结束时清理测试容器。在 GitHub Actions 中手动运行 **Verify Console image** 可分别验证 Linux amd64 和 arm64。
 
-集成测试使用支持 Badger 的官方 JuiceFS CLI，以及本机 PostgreSQL 的 `initdb`、`postgres` 和 `psql`。使用普通系统账号执行，测试会创建临时 PostgreSQL 实例和卷。可以通过 `PG_BINDIR` 指定 PostgreSQL 工具目录，通过 `JUICEFS_CLI` 指定 CLI。
+集成测试使用支持 Badger 的配套 `djfs` 客户端，以及本机 PostgreSQL 的 `initdb`、`postgres` 和 `psql`。使用普通系统账号执行，测试会创建临时 PostgreSQL 实例和卷。可以通过 `PG_BINDIR` 指定 PostgreSQL 工具目录，通过 `DJFS_CLI` 指定配套客户端。
 
 浏览器测试使用 Playwright 驱动 Chromium。运行 `make -j8 frontend` 安装前端依赖后，在 `frontend` 目录执行 `npx playwright install chromium`，或设置 `CHROME_CHANNEL=chrome` 使用已安装的 Chrome。测试在临时卷中通过网页接入文件系统、写入和下载文件、重命名、保存配置并查看 ER 图。可设置 `JUICEFS_PREVIOUS_BIN` 让 API 集成测试使用旧程序创建数据，再用当前程序验证卷登记迁移和临时记录清理。
 
 ### CLI 与 SDK 功能入口
 
-「CLI 工具」读取部署主机上 JuiceFS 二进制的版本、命令和帮助。选择命令可进入对应的管理页面，也可以按该版本的全部参数生成 POSIX shell 或 PowerShell 命令。服务端任务使用表单参数。客户端命令在指定终端执行。
+「CLI 工具」读取部署主机上 `djfs` 的版本、命令和帮助。选择命令可进入对应的管理页面，也可以按该版本的全部参数生成 POSIX shell 或 PowerShell 命令。服务端任务使用表单参数。客户端命令在指定终端执行。
 
 | 操作 | 页面与执行位置 |
 | --- | --- |
 | format、config、status、quota、tier、destroy | 创建文件系统、概况、配额和维护。配额支持目录、UID 和 GID。 |
-| dump、load、restore、gc、fsck、changelog | 备份与恢复、维护和卷变更。数据由 JuiceFS CLI 处理。 |
+| dump、load、restore、gc、fsck、changelog | 备份与恢复、维护和卷变更。数据由 `djfs` 处理。 |
 | rmr、clone、summary、info | 目录页提供递归删除、克隆、统计和 SDK 用量查询。「挂载客户端」提供 CLI 的路径内部信息。 |
 | mount、umount、stats、profile、debug、warmup、bench、compact | 在服务器配置中登记卷的绝对路径 local_mount，准备空目录，即可从 CLI 工具执行挂载。选择本机挂载会话可运行诊断、压测、分片合并或卸载。其他主机使用连接指南和终端命令。 |
 | gateway、webdav | 在 CLI 工具中启动或停止所选卷的服务。服务监听 Console 主机的回环地址，账号和密码在服务运行时显示。Console 退出时关闭这些服务。功能随实际安装的 CLI 构建变化。 |
@@ -289,4 +306,4 @@ make -j8 smoke-ui
 
 归档取回调用 S3 的 RestoreObject。对象需要处于可取回的归档状态，存储服务需支持对应的 storage class，卷凭证需具有该对象的 s3:RestoreObject 权限。Console 将对象存储返回的错误显示在操作记录中。
 
-Go SDK 的文件句柄、io/fs 适配器和调用会话由服务端管理。SDK 升级时，单元测试检查 Client 和 File 的公开方法是否发生变化。浏览器测试将命令选择器与对应功能入口逐项核对。Linux 主机可使用 `JUICEFS_TEST_NATIVE=1 make -j8 smoke`，在临时数据库和独立挂载点验证 FUSE 操作。此测试需要可用的 /dev/fuse、fusermount 和编译了对应驱动的 JuiceFS CLI。
+Go SDK 的文件句柄、io/fs 适配器和调用会话由服务端管理。SDK 升级时，单元测试检查 Client 和 File 的公开方法是否发生变化。浏览器测试将命令选择器与对应功能入口逐项核对。Linux 主机可使用 `JUICEFS_TEST_NATIVE=1 make -j8 smoke`，在临时数据库和独立挂载点验证 FUSE 操作。此测试需要可用的 /dev/fuse、fusermount 和编译了对应驱动的 `djfs`。

@@ -10,7 +10,7 @@ const positions = ref([0]);
 const start = computed(() => positions.value.at(-1));
 let revision = "";
 const raw = ref(false);
-const { data, error, pending, refresh } = useResource(
+const { data, error, errorStatus, pending, refresh } = useResource(
   () => start.value,
   async (offset, signal) => {
     const page = await api.post(props.endpoint, {
@@ -20,6 +20,12 @@ const { data, error, pending, refresh } = useResource(
     return page;
   },
 );
+function readNewVersion() {
+  revision = "";
+  raw.value = false;
+  positions.value = [0];
+  refresh();
+}
 const display = computed(() => {
   const p = data.value;
   if (!p) return "";
@@ -36,7 +42,12 @@ const display = computed(() => {
     <button v-if="data?.Pretty" type="button" @click="raw = !raw">{{ raw ? '格式化 JSON' : '查看原文' }}</button>
   </div>
   <p class="cell-identity"><span v-for="(v,k) in record" :key="k"><strong>{{ k }}</strong> = {{ v }}</span></p>
-  <p v-if="error" class="error" role="alert">{{ error }} <button @click="refresh">重新读取</button></p>
+  <p v-if="error" class="error" role="alert">
+    {{ error }}
+    <button v-if="errorStatus === 409" @click="readNewVersion">从头读取新版</button>
+    <button v-else-if="errorStatus === 404" @click="emit('back', true)">返回并刷新表格</button>
+    <button v-else @click="refresh">重新读取</button>
+  </p>
   <Skeleton v-else-if="pending" />
   <template v-else-if="data">
     <p class="muted">{{ field }} · {{ data.Format === "hex" ? "十六进制" : data.Pretty && !raw ? "JSON" : "原文" }}<template v-if="data.Total >= 0"> · {{ data.Total.toLocaleString() }} {{ data.Unit }}</template></p>

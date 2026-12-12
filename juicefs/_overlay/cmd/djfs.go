@@ -10,6 +10,9 @@ import (
 	"github.com/urfave/cli/v2"
 )
 
+// Set by the release build. JuiceFS sessions use the upstream protocol version.
+var djfsRelease = "dev"
+
 // Administrative commands may change objects before their first metadata write.
 // Check the transport before invoking any part of their native action.
 func requireAdminMetadata(ctx *cli.Context) error {

@@ -11,6 +11,7 @@ import (
 	"juicefs-console/internal/filesystem"
 	"juicefs-console/internal/jfsclient"
 	"juicefs-console/internal/storageiam"
+	"juicefs-console/juicefs/_overlay/pkg/djfsmonitor"
 )
 
 // Counts cover actual AssumeRole calls during this Console process. A healthy
@@ -149,7 +150,11 @@ type storageSnapshot struct {
 	STS                            stsSnapshot
 }
 
+type volumeMountCounts struct{ Active, Recovering int }
+
 type mountSnapshot struct {
+	VolumeCounts                                 map[string]volumeMountCounts `json:",omitempty"`
+	ChannelCounts                                map[string]int               `json:",omitempty"`
 	Active, Recovering                           int
 	Recovered, RecoveryFailures, RecoveryRetries uint64
 	LastRecovery                                 time.Time `json:",omitzero"`
@@ -244,11 +249,68 @@ func (s *server) registeredStorage() map[string]storageHint {
 // Called with configGate held by the authenticated API handler. Snapshotting
 // never acquires a session lease, extends the idle timeout, or probes a worker.
 func (s *server) mountSnapshot() mountSnapshot {
+	return s.sampleMounts("", "", false, nil)
+}
+
+func channelName(session mountSessionSnapshot, channels map[string]djfsmonitor.Channel) string {
+	if session.State == "recovering" {
+		return "recovering"
+	}
+	if channel, ok := channels[session.Ref]; session.Ref != "" && ok && channel.Volume == session.Volume {
+		switch channel.Reads {
+		case 0:
+			return "rpc"
+		case djfsmonitor.DirectChannel:
+			return "direct"
+		case djfsmonitor.LocalChannel:
+			return "local"
+		case djfsmonitor.ProxyChannel:
+			return "proxy"
+		case djfsmonitor.DirectChannel | djfsmonitor.LocalChannel:
+			return "direct+local"
+		case djfsmonitor.DirectChannel | djfsmonitor.ProxyChannel:
+			return "direct+proxy"
+		case djfsmonitor.LocalChannel | djfsmonitor.ProxyChannel:
+			return "local+proxy"
+		case djfsmonitor.DirectChannel | djfsmonitor.LocalChannel | djfsmonitor.ProxyChannel:
+			return "direct+local+proxy"
+		}
+	}
+	if session.ReadStreams > 0 {
+		return "stream"
+	}
+	return "unknown"
+}
+
+func (s *server) sampleMounts(view, volume string, recovery bool, channels map[string]djfsmonitor.Channel) mountSnapshot {
 	out := mountSnapshot{Sessions: []mountSessionSnapshot{}, Storage: []storageSnapshot{}, UnboundVolumes: []unboundVolume{}}
+	summary := view == "summary"
+	detailsOnly := view == "sessions" || view == "operations" || volume != ""
+	if summary {
+		out.VolumeCounts = make(map[string]volumeMountCounts)
+		out.ChannelCounts = make(map[string]int)
+	}
+	collect := func(session mountSessionSnapshot) {
+		if summary {
+			counts := out.VolumeCounts[session.Volume]
+			if session.State == "recovering" {
+				counts.Recovering++
+			} else {
+				counts.Active++
+			}
+			out.VolumeCounts[session.Volume] = counts
+			out.ChannelCounts[channelName(session, channels)]++
+		} else if view != "operations" && (volume == "" || session.Volume == volume) &&
+			(!recovery || session.State == "recovering" || !session.RecoveredAt.IsZero()) {
+			out.Sessions = append(out.Sessions, session)
+		}
+	}
 	services := make(map[string]int)
-	for _, e := range s.createDefaults.Endpoints {
-		services[e.Endpoint] = len(out.Storage)
-		out.Storage = append(out.Storage, describeStorage(e))
+	if !detailsOnly {
+		for _, e := range s.createDefaults.Endpoints {
+			services[e.Endpoint] = len(out.Storage)
+			out.Storage = append(out.Storage, describeStorage(e))
+		}
 	}
 	bindings := make(map[string]deployment.MountStorage)
 	// A restored worker is published before its pending record disappears.
@@ -265,8 +327,11 @@ func (s *server) mountSnapshot() mountSnapshot {
 		if !ok {
 			return true
 		}
-		out.Sessions = append(out.Sessions, session)
+		collect(session)
 		out.Active++
+		if detailsOnly {
+			return true
+		}
 		bindings[session.Volume] = m.storage
 		out.STS.includeExpiry(session.STS.Expires)
 		if index, ok := services[m.storage.Endpoint]; ok {
@@ -278,7 +343,7 @@ func (s *server) mountSnapshot() mountSnapshot {
 	})
 	for _, r := range pending {
 		out.Recovering++
-		out.Sessions = append(out.Sessions, mountSessionSnapshot{
+		collect(mountSessionSnapshot{
 			Ref: jfsclient.MetadataSessionRef(r.WorkerKey), Volume: r.Setting.Name, Access: mountAccessName(r.Access), State: "recovering",
 		})
 	}
@@ -288,6 +353,10 @@ func (s *server) mountSnapshot() mountSnapshot {
 		}
 		return strings.Compare(a.Ref, b.Ref)
 	})
+
+	if detailsOnly {
+		return out
+	}
 
 	for name, profile := range s.registeredStorage() {
 		if _, known := bindings[name]; known {

@@ -110,6 +110,7 @@ const storageTasks = [
   </section>
   <section class="panel">
     <h2>卷生命周期</h2>
+    <p v-if="data.content.pendingDestroyUUID">待完成的销毁操作，原卷 UUID 为 <code>{{ data.content.pendingDestroyUUID }}</code>。</p>
     <button :disabled="busy" class="warn" @click="emit('action', 'destroy')">
       {{ ops.destroy }}
     </button>

@@ -15,6 +15,7 @@ const (
 )
 
 type externalInput struct {
+	ClearPassword                                                           bool
 	FormatOptions                                                           *filesystem.FormatOptions
 	Name, Tenant, MetaURL, Password, Endpoint, Bucket, AccessKey, SecretKey string
 	Mode, AccountMode, PasswordTicket, MountAccess                          string
@@ -22,6 +23,9 @@ type externalInput struct {
 }
 
 func (s *server) prepareConnection(in externalInput) (filesystem.Profile, *url.URL, error) {
+	if in.ClearPassword && in.Mode != "update" {
+		return filesystem.Profile{}, nil, errors.New("仅更新连接时可以清除密码")
+	}
 	creating := in.Mode == "format"
 	if in.AccountMode != "" && (!creating || (in.AccountMode != accountIndependent && in.AccountMode != accountShared)) {
 		return filesystem.Profile{}, nil, errors.New("建卷账号模式无效")

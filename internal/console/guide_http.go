@@ -102,19 +102,19 @@ func tokenGuideTargets(p filesystem.Profile, uri, filename string) []guideTarget
 	posixFile := shellValue("./" + filename)
 	targets := make([]guideTarget, 0, 3)
 	for _, platform := range []struct{ os, label, driver string }{{"linux", "Linux", "FUSE"}, {"darwin", "macOS", "macFUSE"}} {
-		cmd := posixMountCommand(platform.os, "juicefs mount", uri, []string{"--token-file " + posixFile}, p)
+		cmd := posixMountCommand(platform.os, "djfs mount", uri, []string{"--token-file " + posixFile}, p)
 		targets = append(targets, guideTarget{
 			Label:    platform.label,
-			Help:     "安装本项目编译的 juicefs 和 " + platform.driver + "，将 Token 文件保存在当前目录。",
+			Help:     "安装 djfs 客户端和 " + platform.driver + "，将 Token 文件保存在当前目录。",
 			Commands: []guideCommand{{"挂载文件系统", "chmod 600 " + posixFile + " &&\n" + cmd}},
 		})
 	}
-	args := "juicefs.exe mount "
+	args := "djfs.exe mount "
 	if p.MountAccess == filesystem.MountReadOnly {
 		args += "--read-only "
 	}
 	return append(targets, guideTarget{
-		Label: "Windows", Help: "安装配套的 juicefs.exe 和 WinFsp，将 Token 文件保存在当前目录。",
+		Label: "Windows", Help: "安装 djfs.exe 和 WinFsp，将 Token 文件保存在当前目录，在 PowerShell 中执行。",
 		Commands: []guideCommand{{"挂载文件系统", args + "--token-file " + powershellValue("./"+filename) + " " + powershellValue(uri) + " 'J:'"}},
 	})
 }

@@ -1,0 +1,75 @@
+name: Unit tests
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: pool_tests
+          POSTGRES_PASSWORD: pool_tests
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Test benchmark client and mount versions
+        run: python3 -B -m unittest discover -v -s tests -p 'test_rpc_benchmark.py'
+      - name: Run unit tests with PostgreSQL
+        env:
+          DJFS_POOL_TEST_DSN: postgres://postgres:pool_tests@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/pool_tests?sslmode=disable
+          GOFLAGS: -count=1
+        run: make -j"$(nproc)" test
+      - name: Verify monitoring pagination in Chrome
+        env:
+          CHROME_CHANNEL: chrome
+        run: npm --prefix frontend run test:monitor-pagination
+      - name: Install FUSE and storage services
+        env:
+          MINIO_RELEASE: RELEASE.2025-07-23T15-54-02Z
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fuse3 postgresql libpq-dev
+          test -c /dev/fuse || sudo modprobe fuse
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/minio" \
+            "https://github.com/minio/minio/releases/download/$MINIO_RELEASE/minio.linux-amd64.$MINIO_RELEASE"
+          echo "eef6581f6509f43ece007a6f2eb4c5e3ce41498c8956e919a7ac7b4b170fa431  $RUNNER_TEMP/minio" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/minio"
+      - name: Build recovery test binaries
+        run: make -j"$(nproc)" build
+      - name: Verify FUSE recovery with PostgreSQL and MinIO
+        timeout-minutes: 5
+        env:
+          MINIO_BIN: ${{ runner.temp }}/minio
+        run: python3 -B tests/rpc_recovery.py
+      - name: Verify file operations and backup artifacts
+        timeout-minutes: 8
+        run: JUICEFS_TEST_NATIVE=1 python3 -Bu tests/smoke.py
+      - name: Verify Console workflows and UI regressions in Chrome
+        timeout-minutes: 12
+        env:
+          CHROME_CHANNEL: chrome
+        run: |
+          JUICEFS_BROWSER_SMOKE=review python3 -Bu tests/smoke.py
+          JUICEFS_BROWSER_SMOKE=1 python3 -Bu tests/smoke.py
+      - name: Verify live mount monitoring and Token controls in Chrome
+        timeout-minutes: 8
+        env:
+          CHROME_CHANNEL: chrome
+          MINIO_BIN: ${{ runner.temp }}/minio
+        run: python3 -Bu tests/rpc_monitor.py

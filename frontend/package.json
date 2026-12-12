@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "test:monitor-pagination": "node tests/monitor-pagination.mjs"
   },
   "dependencies": {
     "swagger-ui-dist": "5.36.0",

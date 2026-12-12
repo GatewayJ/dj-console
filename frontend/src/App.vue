@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from "vue";
+import { ref, watch, onMounted, onBeforeUnmount } from "vue";
 import { api } from "./api.js";
 import OperationsPage from "./volumes/OperationsPage.vue";
 import FilesPage from "./volumes/FilesPage.vue";
@@ -14,7 +14,7 @@ import ToastHost from "./components/ToastHost.vue";
 import Icon from "./components/Icon.vue";
 import Skeleton from "./components/Skeleton.vue";
 import { tabs } from "./volumes/labels.js";
-import { notice } from "./components/feedback.js";
+import { activeUploads, notice, notify } from "./components/feedback.js";
 
 const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
 const quick = ref(false);
@@ -42,31 +42,63 @@ const pages = {
   schema: "元数据 ER 图",
   operations: "操作记录",
 };
-const currentPage = () =>
-  Object.hasOwn(pages, location.hash.slice(1))
-    ? location.hash.slice(1)
-    : "files";
-const page = ref(currentPage()),
-  me = ref(null),
-  loading = ref(true),
-  loginError = ref("");
-const draft = ref(null);
-const newSelection = () => ({
-  volume: "",
-  tab: "status",
-  directory: "/",
-  offset: 0,
-});
-const selection = ref(newSelection());
-function openVolume(volume, tab) {
-  selection.value = { ...newSelection(), volume, tab };
-  location.hash = "files";
+function currentPage() {
+  const id = location.hash.slice(1).split("?")[0];
+  return Object.hasOwn(pages, id) ? id : "files";
 }
+function fileSelection() {
+  const params = new URLSearchParams(location.hash.split("?")[1]);
+  const tab = params.get("tab"), path = params.get("directory"), offset = Number(params.get("offset"));
+  return {
+    volume: params.get("volume") || "",
+    tab: Object.hasOwn(tabs, tab) ? tab : "status",
+    directory: path?.startsWith("/") ? path : "/",
+    offset: Number.isSafeInteger(offset) && offset >= 0 ? offset : 0,
+  };
+}
+function filesHash({volume, tab, directory, offset}) {
+  const params = new URLSearchParams();
+  if (volume) params.set("volume", volume);
+  if (tab !== "status") params.set("tab", tab);
+  if (directory !== "/") params.set("directory", directory);
+  if (offset) params.set("offset", offset);
+  return params.size ? "#files?" + params : "#files";
+}
+const page = ref(currentPage()), me = ref(null), loading = ref(true),
+  loginError = ref(""), sessionError = ref("");
+const draft = ref(null);
+const emptySelection = () => ({ volume: "", tab: "status", directory: "/", offset: 0 });
+const selection = ref(page.value === "files" ? fileSelection() : emptySelection());
+function setSelection(value, replace = false) {
+  const hash = filesHash(value);
+  if (location.hash !== hash) {
+    if (replace) history.replaceState(null, "", hash);
+    else history.pushState(null, "", hash);
+  }
+  selection.value = value;
+  if (page.value !== "files") {
+    page.value = "files";
+    quick.value = false;
+    notice.value = null;
+    window.scrollTo(0, 0);
+  }
+}
+function openVolume(volume, tab) {
+  setSelection({ ...emptySelection(), volume, tab });
+}
+function protectPendingWork(event) {
+  event.preventDefault();
+  event.returnValue = "";
+}
+watch(() => Boolean(draft.value || activeUploads.value), value => {
+  if (value) window.addEventListener("beforeunload", protectPendingWork);
+  else window.removeEventListener("beforeunload", protectPendingWork);
+});
 function expire() {
   quick.value = false;
   notice.value = null;
   me.value = null;
-  selection.value = newSelection();
+  selection.value = page.value === "files" ? fileSelection() : emptySelection();
   draft.value = null;
 }
 async function login(event) {
@@ -82,6 +114,11 @@ async function login(event) {
   }
 }
 async function logout() {
+  if (activeUploads.value) {
+    notify("文件正在上传，请在上传结束后退出。", true);
+    return;
+  }
+  if (draft.value && !window.confirm("退出并放弃未保存的配置编辑？")) return;
   try {
     await api.delete("/api/session");
     expire();
@@ -92,22 +129,37 @@ async function logout() {
 const updatePage = () => {
   notice.value = null;
   quick.value = false;
+  const previous = page.value;
   page.value = currentPage();
+  if (page.value === "files") {
+    if (location.hash === "#files" && previous !== "files" && selection.value.volume && me.value) {
+      setSelection(selection.value, true);
+    } else {
+      selection.value = fileSelection();
+    }
+  }
   window.scrollTo(0, 0);
 };
-onMounted(async () => {
-  window.addEventListener("keydown", shortcut);
-  window.addEventListener("hashchange", updatePage);
-  window.addEventListener("session-expired", expire);
+async function readSession() {
+  loading.value = true;
+  sessionError.value = "";
   try {
     me.value = await api.get("/api/session");
-  } catch {
-    expire();
+  } catch (err) {
+    if (err.status === 401) expire();
+    else sessionError.value = err.message;
   } finally {
     loading.value = false;
   }
+}
+onMounted(() => {
+  window.addEventListener("keydown", shortcut);
+  window.addEventListener("hashchange", updatePage);
+  window.addEventListener("session-expired", expire);
+  readSession();
 });
 onBeforeUnmount(() => {
+  window.removeEventListener("beforeunload", protectPendingWork);
   window.removeEventListener("keydown", shortcut);
   window.removeEventListener("hashchange", updatePage);
   window.removeEventListener("session-expired", expire);
@@ -148,9 +200,15 @@ onBeforeUnmount(() => {
     </div>
   </header>
   <ToastHost />
+  <p v-if="activeUploads" class="upload-progress" role="status">正在上传 {{ activeUploads }} 个文件，请保持此页面打开。</p>
   <QuickNav v-if="quick && me" :pages="pages" :volume="selection.volume" @close="quick = false" @select="openVolume" />
   <main>
     <Skeleton v-if="loading" />
+    <section v-else-if="sessionError" class="panel">
+      <h1>无法读取登录状态</h1>
+      <p class="error" role="alert">{{ sessionError }}</p>
+      <button @click="readSession">重试</button>
+    </section>
     <section class="login" v-else-if="!me">
       <h1>登录控制台</h1>
       <form id="login" class="form" @submit.prevent="login">
@@ -180,15 +238,13 @@ onBeforeUnmount(() => {
           <Icon name="next" :size="13" /><span>{{ tabs[selection.tab] }}</span>
         </template>
       </nav>
-      <FilesPage v-if="page === 'files'" v-model:selection="selection" />
-      <MonitorPage v-else-if="['overview','metadata','storage'].includes(page)" :page="page" @select="openVolume" />
+      <FilesPage v-if="page === 'files'" :selection="selection" @update:selection="setSelection" @resolve-selection="value => setSelection(value, true)" />
+      <MonitorPage v-else-if="['overview','metadata','storage'].includes(page)" :page="page" :selected-volume="selection.volume" @select="openVolume" />
       <OperationsPage v-else-if="page === 'operations'" />
-      <ConfigPage
-        v-else-if="page === 'config'"
-        v-model:draft="draft"
-        @reauth="expire"
-      />
-      <SchemaPage v-else :selected-volume="selection.volume" />
+      <SchemaPage v-else-if="page === 'schema'" :selected-volume="selection.volume" />
+      <KeepAlive>
+        <ConfigPage v-if="page === 'config'" v-model:draft="draft" @reauth="expire" />
+      </KeepAlive>
     </template>
   </main>
 </template>

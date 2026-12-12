@@ -151,3 +151,24 @@ func (i *Issuer) SetWritePolicy(ctx context.Context, volume, key string, access 
 	}
 	return i.verify(ctx, key, wanted)
 }
+
+// Remove only service accounts issued by this parent under the saved identifier.
+func (i *Issuer) Remove(ctx context.Context, key string) error {
+	if key == "" || key == i.parent {
+		return errors.New("卷存储账号标识无效")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	info, err := i.client.InfoServiceAccount(ctx, key)
+	if err != nil {
+		switch madmin.ToErrorResponse(err).Code {
+		case "XMinioInvalidIAMCredentials", "NoSuchResource":
+			return nil
+		}
+		return fmt.Errorf("查询卷存储账号失败: %w", err)
+	}
+	if info.Name != key || info.ParentUser != i.parent || info.ImpliedPolicy {
+		return errors.New("存储账号归属与卷登记不符")
+	}
+	return i.client.DeleteServiceAccount(ctx, key)
+}

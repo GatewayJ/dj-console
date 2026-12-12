@@ -3,7 +3,7 @@ import { api } from "../api.js";
 
 // Keep the last good sample visible while refreshing. A hidden tab stops
 // polling and fetches a fresh sample when it becomes visible again.
-export function useMonitoring(volume) {
+export function useMonitoring(query = "view=summary") {
   const data = shallowRef(null);
   const busy = ref(false), error = ref(""), paused = ref(false);
   let timer, request;
@@ -18,10 +18,9 @@ export function useMonitoring(volume) {
     const controller = new AbortController();
     request = controller;
     busy.value = true;
-    const selected = toValue(volume);
-    const query = selected ? "?" + new URLSearchParams({ volume: selected }) : "";
+    const params = toValue(query);
     try {
-      const next = await api.get("/api/monitoring" + query, controller.signal);
+      const next = await api.get("/api/monitoring?" + params, controller.signal);
       if (controller.signal.aborted) return;
       data.value = next;
       error.value = "";
@@ -39,7 +38,7 @@ export function useMonitoring(volume) {
     else refresh();
   }
   watch(paused, resume);
-  if (volume) watch(volume, () => {
+  if (typeof query === "function") watch(query, () => {
     data.value = null;
     error.value = "";
     refresh();

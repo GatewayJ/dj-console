@@ -43,7 +43,10 @@ func (s *server) inspect(w http.ResponseWriter, r *http.Request, op string) {
 		return
 	case "connection":
 		host, _ := os.Hostname()
-		respond(w, 200, map[string]any{"localMount": p.LocalMount, "host": host, "meta": p.MetaURL, "bucket": p.Bucket, "canEdit": s.profiles[p.Name].Name == "" && !p.Independent && !p.ScopedS3, "canFormat": p.Storage != "", "canRestore": os.Geteuid() == 0, "canBenchBucket": p.Storage == "s3" && p.Bucket != "" && !p.ScopedS3})
+		s.mu.Lock()
+		pending := s.records.Destroys[p.Name]
+		s.mu.Unlock()
+		respond(w, 200, map[string]any{"pendingDestroyUUID": pending.UUID, "localMount": p.LocalMount, "host": host, "meta": p.MetaURL, "bucket": p.Bucket, "canEdit": s.profiles[p.Name].Name == "" && !p.Independent && !p.ScopedS3, "canFormat": p.Storage != "", "canRestore": os.Geteuid() == 0, "canBenchBucket": p.Storage == "s3" && p.Bucket != "" && !p.ScopedS3})
 		return
 	case "performance":
 		perf, err := metrics.Snapshot(r.Context(), s.prometheus, p.Name)
@@ -108,7 +111,7 @@ func (s *server) inspect(w http.ResponseWriter, r *http.Request, op string) {
 		return
 	}
 	if op == "status" {
-		s.sample(p.Name, b)
+		s.sample(p, b)
 	}
 	respond(w, 200, b)
 }
@@ -129,7 +132,7 @@ func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
 	seen := make(map[string]bool)
 	out := []job{}
 	s.mu.Lock()
-	for i := len(s.jobList) - 1; i >= 0 && (group == "latest" || len(out) < 100); i-- {
+	for i := len(s.jobList) - 1; i >= 0; i-- {
 		j := s.jobList[i]
 		if before != "" {
 			if before == j.ID {
@@ -158,6 +161,9 @@ func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			seen[j.Action] = true
+		} else if len(out) == 100 {
+			w.Header().Set("X-Next-Cursor", out[len(out)-1].ID)
+			break
 		}
 		out = append(out, j)
 	}

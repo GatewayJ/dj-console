@@ -99,9 +99,9 @@ func makeGuide(p filesystem.Profile, format jfsclient.Setting, cli string, defau
 	if g.Storage == "" {
 		g.Storage = storage.Kind
 	}
-	linux := guideTarget{Label: "Linux", Help: "安装 JuiceFS 和 FUSE 后执行。保持挂载终端打开。"}
-	mac := guideTarget{Label: "macOS", Help: "安装 JuiceFS 和 macFUSE 后执行。auto_cache 让 Mac 在对端修改文件后重新读取内容。保持挂载终端打开。"}
-	win := guideTarget{Label: "Windows", Help: "在已安装 JuiceFS 和 WinFsp 的 PowerShell 中执行。使用空闲盘符 J:，保持挂载终端打开。"}
+	linux := guideTarget{Label: "Linux", Help: "安装 djfs 和 FUSE 后执行。使用官方 JuiceFS 客户端时，将命令中的 djfs 改为 juicefs。保持挂载终端打开。"}
+	mac := guideTarget{Label: "macOS", Help: "安装 djfs 和 macFUSE 后执行。使用官方 JuiceFS 客户端时，将命令中的 djfs 改为 juicefs。auto_cache 让 Mac 在对端修改文件后重新读取内容。保持挂载终端打开。"}
+	win := guideTarget{Label: "Windows", Help: "安装 djfs.exe 和 WinFsp 后，在 PowerShell 中执行。使用官方 JuiceFS 客户端时，将命令中的 djfs.exe 改为 juicefs.exe。使用空闲盘符 J:，保持挂载终端打开。"}
 	host := guideTarget{Label: "服务器本机", Help: "在运行 Console 的服务器终端执行。", Commands: []guideCommand{{"挂载到 ~/mnt/" + p.Name, posixMount(runtime.GOOS, cli, p.MetaURL, password, "", p)}}}
 	kube := guideTarget{Label: "Kubernetes CSI"}
 	remoteMeta := defaults.ClientMetaURL(*meta)
@@ -135,8 +135,8 @@ func makeGuide(p filesystem.Profile, format jfsclient.Setting, cli string, defau
 		linux.Help = "当前卷使用回环地址。请将对应服务的 client_endpoint 配置为客户端可达的公网或内网地址。"
 		mac.Help, win.Help = linux.Help, linux.Help
 	default:
-		linux.Commands = []guideCommand{{"执行挂载", posixMount("linux", "juicefs", remoteMeta.String(), password, bucket, p)}}
-		mac.Commands = []guideCommand{{"执行挂载", posixMount("darwin", "juicefs", remoteMeta.String(), password, bucket, p)}}
+		linux.Commands = []guideCommand{{"执行挂载", posixMount("linux", "djfs", remoteMeta.String(), password, bucket, p)}}
+		mac.Commands = []guideCommand{{"执行挂载", posixMount("darwin", "djfs", remoteMeta.String(), password, bucket, p)}}
 		args := ""
 		if bucket != "" {
 			args = "--bucket " + powershellValue(bucket) + " "
@@ -148,7 +148,7 @@ func makeGuide(p filesystem.Profile, format jfsclient.Setting, cli string, defau
 			cleanup += ", Env:AWS_ACCESS_KEY_ID, Env:AWS_SECRET_ACCESS_KEY"
 			args = "--read-only " + args
 		}
-		win.Commands = []guideCommand{{"执行挂载", env + "\ntry { juicefs.exe mount " + args + powershellValue(remoteMeta.String()) + " 'J:' } finally { Remove-Item " + cleanup + " -ErrorAction SilentlyContinue }"}}
+		win.Commands = []guideCommand{{"执行挂载", env + "\ntry { djfs.exe mount " + args + powershellValue(remoteMeta.String()) + " 'J:' } finally { Remove-Item " + cleanup + " -ErrorAction SilentlyContinue }"}}
 	}
 	if kube.Help == "" {
 		authURL := remoteMeta

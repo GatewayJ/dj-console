@@ -61,7 +61,7 @@ func (m *Services) Start(ctx, lifetime context.Context, runner *Runner, p filesy
 		}
 	}
 	if !included {
-		return fmt.Errorf("当前 JuiceFS CLI 未编译 %s 功能", kind)
+		return fmt.Errorf("当前 djfs 未编译 %s 功能", kind)
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

@@ -13,7 +13,14 @@ import urllib.error
 
 from rpc_benchmark import OPTIONS, rpc_environment
 from rpc_mount import CLI, ROOT, docker_client, mount_client, mount_fixture
-from rpc_restart import wait_marker
+from rpc_restart import MARKER_TIMEOUT, wait_marker
+
+BROWSER_TIMEOUT = 90
+# The active phase includes a snapshot, Console shutdown, startup and login.
+RESTART_MARKER_TIMEOUT = BROWSER_TIMEOUT + 75
+FINISH_MARKER_TIMEOUT = BROWSER_TIMEOUT + 15
+# Allow both file probes to complete before their ready and resumed markers.
+EXERCISE_TIMEOUT = RESTART_MARKER_TIMEOUT + FINISH_MARKER_TIMEOUT + 2 * MARKER_TIMEOUT
 
 
 def client(uri, signals, cert, token):
@@ -22,22 +29,27 @@ def client(uri, signals, cert, token):
         env["DJFS_LOCAL_READ"] = "0"
         first, second = [mount_client(Path(temp), cleanup, CLI, uri, env, "monitor-" + str(i), OPTIONS)
                          for i in range(2)]
-        with (first / "sample").open("w+b", buffering=0) as file:
-            file.write(b"monitor")
-            os.fsync(file.fileno())
-            fcntl.flock(file, fcntl.LOCK_EX)
-            fcntl.lockf(file, fcntl.LOCK_EX, 4)
-            assert (second / "sample").read_bytes() == b"monitor"
-            for _ in range(12):
-                assert os.fstat(file.fileno()).st_size == 7
-                assert (second / "sample").stat().st_size == 7
-            (signals / "ready").touch()
-            wait_marker(signals / "restart")
-            file.write(b"ing")
-            os.fsync(file.fileno())
-            assert (second / "sample").read_bytes() == b"monitoring"
-            (signals / "resumed").touch()
-            wait_marker(signals / "finish")
+        subprocess.run([sys.executable, __file__, "exercise", first, second, signals],
+                       check=True, timeout=EXERCISE_TIMEOUT)
+
+
+def exercise_mounts(first, second, signals):
+    with (first / "sample").open("w+b", buffering=0) as file:
+        file.write(b"monitor")
+        os.fsync(file.fileno())
+        fcntl.flock(file, fcntl.LOCK_EX)
+        fcntl.lockf(file, fcntl.LOCK_EX, 4)
+        assert (second / "sample").read_bytes() == b"monitor"
+        for _ in range(12):
+            assert os.fstat(file.fileno()).st_size == 7
+            assert (second / "sample").stat().st_size == 7
+        (signals / "ready").touch()
+        wait_marker(signals / "restart", timeout=RESTART_MARKER_TIMEOUT)
+        file.write(b"ing")
+        os.fsync(file.fileno())
+        assert (second / "sample").read_bytes() == b"monitoring"
+        (signals / "resumed").touch()
+        wait_marker(signals / "finish", timeout=FINISH_MARKER_TIMEOUT)
 
 
 def run():
@@ -54,12 +66,13 @@ def run():
                 return client(f.uri, signals, f.cert, f.tokenfile)
             options = ["-v", f"{f.cert}:/ca.pem:ro", "-v", f"{f.tokenfile}:/token:ro",
                        "-v", f"{signals}:/markers"]
-            docker_client(image, CLI, options, ["client", f.uri], script="rpc_monitor.py")
+            docker_client(image, CLI, options, ["client", f.uri], script="rpc_monitor.py",
+                          timeout=EXERCISE_TIMEOUT + 2 * MARKER_TIMEOUT)
 
         def browser(script, phase):
             data = dict(credentials, origin=f.origin, volume=f.volume, phase=phase)
             subprocess.run(["node", f"tests/{script}.mjs"], cwd=ROOT / "frontend", check=True,
-                           input=json.dumps(data), text=True, timeout=90)
+                           input=json.dumps(data), text=True, timeout=BROWSER_TIMEOUT)
 
         def snapshot():
             with f.opener.open(f.origin + "/api/monitoring", timeout=10) as resp:
@@ -136,5 +149,7 @@ def run():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["client"]:
         client(sys.argv[2], Path("/markers"), Path("/ca.pem"), Path("/token"))
+    elif sys.argv[1:2] == ["exercise"]:
+        exercise_mounts(*(Path(arg) for arg in sys.argv[2:]))
     else:
         run()

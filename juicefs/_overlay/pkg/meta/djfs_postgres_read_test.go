@@ -5,11 +5,13 @@ package meta
 import (
 	"context"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+	aclAPI "github.com/juicedata/juicefs/pkg/acl"
 	"github.com/stretchr/testify/require"
 )
 
@@ -102,4 +104,58 @@ func TestDJFSMountNodeReaderQueryModes(t *testing.T) {
 			require.Equal(t, 1, scanErr.ColumnIndex)
 		})
 	}
+}
+
+func TestDJFSMountGetFaclFreshness(t *testing.T) {
+	direct, addr := poolTestVolume(t, "1")
+	format, err := direct.Load(false)
+	require.NoError(t, err)
+	format.EnableACL = true
+	require.NoError(t, direct.Init(format, false))
+	m, err := openPoolTestSession(t.Context(), newMountPool(1), addr)
+	require.NoError(t, err)
+	defer m.Shutdown()
+	defer m.CloseSession()
+	require.Zero(t, m.conf.OpenCache)
+
+	ctx := WrapWithTimeout(Background(), 10*time.Second)
+	defer ctx.Cancel()
+	var ino Ino
+	require.Zero(t, direct.Mkdir(ctx, RootInode, "dir", 0755, 0, 0, &ino, &Attr{}))
+	var got aclAPI.Rule
+	require.Equal(t, ENOATTR, m.GetFacl(ctx, ino, aclAPI.TypeAccess, &got))
+	require.Equal(t, syscall.ENOENT, m.GetFacl(ctx, ino+1, aclAPI.TypeAccess, &got))
+
+	access := &aclAPI.Rule{Owner: 7, Group: 5, Mask: 7, Other: 0, NamedUsers: aclAPI.Entries{{Id: 12345, Perm: 4}}}
+	require.Zero(t, direct.SetFacl(ctx, ino, aclAPI.TypeAccess, access))
+	for range 2 {
+		require.Zero(t, m.GetFacl(ctx, ino, aclAPI.TypeAccess, &got))
+		require.True(t, access.IsEqual(&got))
+	}
+	require.Equal(t, ENOATTR, m.GetFacl(ctx, ino, aclAPI.TypeDefault, &got))
+	def := access.Dup()
+	def.NamedUsers[0].Perm = 6
+	require.Zero(t, direct.SetFacl(ctx, ino, aclAPI.TypeDefault, def))
+	require.Zero(t, m.GetFacl(ctx, ino, aclAPI.TypeDefault, &got))
+	require.True(t, def.IsEqual(&got))
+	require.Zero(t, direct.SetFacl(ctx, ino, aclAPI.TypeAccess, def))
+	require.Zero(t, m.GetFacl(ctx, ino, aclAPI.TypeAccess, &got))
+	require.True(t, def.IsEqual(&got))
+
+	// Read an uncommitted ACL change through the caller's only connection.
+	s := m.db.NewSession()
+	defer s.Close()
+	require.NoError(t, s.Begin())
+	table := pgx.Identifier{m.tablePrefix + "node"}.Sanitize()
+	_, err = s.Exec("UPDATE "+table+" SET access_acl_id=NULL WHERE inode=?", ino)
+	require.NoError(t, err)
+	require.Equal(t, ENOATTR, m.GetFacl(m.withMountTxn(ctx, s), ino, aclAPI.TypeAccess, &got))
+	require.NoError(t, s.Rollback())
+	require.Zero(t, m.GetFacl(ctx, ino, aclAPI.TypeAccess, &got))
+	require.True(t, def.IsEqual(&got))
+
+	// An inode referencing a missing rule is distinct from an absent ACL.
+	_, err = direct.db.DB().DB.ExecContext(ctx, "UPDATE "+table+" SET access_acl_id=999999 WHERE inode=$1", ino)
+	require.NoError(t, err)
+	require.Equal(t, syscall.EIO, m.GetFacl(ctx, ino, aclAPI.TypeAccess, &got))
 }

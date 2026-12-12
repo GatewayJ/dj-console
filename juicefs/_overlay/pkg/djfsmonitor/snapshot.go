@@ -18,6 +18,34 @@ type Snapshot struct {
 	Operations       []Operation
 	VolumeOperations map[string][]Operation
 	Sessions         []Session
+	Channels         map[string]Channel `json:",omitempty"`
+	LinkedRefs       []string           `json:",omitempty"`
+}
+
+// Channel identifies the live read paths for one worker without sampling its open files.
+type Channel struct {
+	Volume string `json:"v"`
+	Reads  uint8  `json:"r,omitempty"`
+}
+
+const (
+	DirectChannel uint8 = 1 << iota
+	LocalChannel
+	ProxyChannel
+)
+
+func ReadChannels(direct, local, proxy int) uint8 {
+	var reads uint8
+	if direct > 0 {
+		reads |= DirectChannel
+	}
+	if local > 0 {
+		reads |= LocalChannel
+	}
+	if proxy > 0 {
+		reads |= ProxyChannel
+	}
+	return reads
 }
 
 type Pool struct {

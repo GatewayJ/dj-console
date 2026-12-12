@@ -22,6 +22,7 @@ type MountServer struct {
 	ctx        context.Context
 	stop       context.CancelFunc
 	pool       mountFactory
+	openSlots  chan struct{}
 	direct     *directReads
 	limit      int
 	operations operationSet
@@ -38,7 +39,7 @@ func NewMountServer(ctx context.Context, maxOpenConns int) *MountServer {
 	if maxOpenConns <= 0 {
 		maxOpenConns = 32
 	}
-	return &MountServer{ctx: ctx, stop: stop, pool: newMountPool(maxOpenConns), workers: make(map[string]*mountWorkerHandler),
+	return &MountServer{ctx: ctx, stop: stop, pool: newMountPool(maxOpenConns), openSlots: make(chan struct{}, maxOpenConns), workers: make(map[string]*mountWorkerHandler),
 		limit: maxOpenConns, operations: operationSet{started: time.Now()}, volumes: make(map[string]*operationSet)}
 }
 
@@ -70,7 +71,7 @@ func (s *MountServer) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 				http.Error(out, "GET required", http.StatusMethodNotAllowed)
 				return
 			}
-			s.snapshot(out)
+			s.snapshot(out, r.URL.Query())
 			return
 		}
 		if r.Method != http.MethodPost {
@@ -115,6 +116,14 @@ func (s *MountServer) open(out http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	detach := context.AfterFunc(s.ctx, cancel)
 	defer detach()
+	// Opening a group of mounts must leave existing session RPCs free to run.
+	select {
+	case s.openSlots <- struct{}{}:
+		defer func() { <-s.openSlots }()
+	case <-ctx.Done():
+		http.Error(out, "mount startup canceled", http.StatusServiceUnavailable)
+		return
+	}
 	dec := json.NewDecoder(http.MaxBytesReader(out, r.Body, 256<<10))
 	if r.URL.Path == "/settings" {
 		var query struct{ MetaURL, Name string }

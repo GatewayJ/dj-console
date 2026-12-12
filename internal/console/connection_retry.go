@@ -9,6 +9,20 @@ import (
 	"juicefs-console/internal/postgres/pgschema"
 )
 
+func updatePassword(p *filesystem.Profile, previous filesystem.Profile, clear bool) error {
+	if clear && p.Auth.Password != "" {
+		return errors.New("清除密码时请留空密码字段")
+	}
+	if clear || p.Auth.Password != "" {
+		return nil
+	}
+	if p.MetaURL != previous.MetaURL && previous.MetadataPassword() != "" {
+		return errors.New("修改元数据地址时请填写密码或选择清除密码")
+	}
+	p.Auth.Password, p.MetaPasswordEnv = previous.Auth.Password, previous.MetaPasswordEnv
+	return nil
+}
+
 func preserveConnection(p *filesystem.Profile, previous filesystem.Profile, uri *url.URL) error {
 	if previous.Name == "" || previous.Tenant != p.Tenant {
 		return errors.New("仅可修改网页登记的同一租户卷")

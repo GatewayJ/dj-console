@@ -14,6 +14,10 @@ func (s *server) ownerProfile(p filesystem.Profile) (filesystem.Profile, error) 
 	if p.MountAccess == "" {
 		return p, nil
 	}
+	return s.issuerProfile(p)
+}
+
+func (s *server) issuerProfile(p filesystem.Profile) (filesystem.Profile, error) {
 	login := s.stateConfig.Login()
 	base, err := url.Parse(login.URL)
 	if err != nil {

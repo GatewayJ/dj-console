@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-CLI = Path(os.getenv("JUICEFS_CLI", ROOT / "bin/juicefs")).resolve()
+CLI = Path(os.getenv("DJFS_CLI") or os.getenv("JUICEFS_CLI") or ROOT / "bin/djfs").resolve()
 
 
 def port():
@@ -249,7 +249,7 @@ def verify_mounts(root, cleanup, cert, tokenfile, uri, reference):
 
 
 def docker_client(image, binary, options, args, env=None, script="rpc_mount.py", *,
-                  network="host", capture=False):
+                  network="host", capture=False, timeout=None):
     # docker run leaves its container running if the local command times out.
     # Remove only the container whose ID Docker wrote for this invocation.
     with tempfile.TemporaryDirectory() as tmp:
@@ -257,14 +257,16 @@ def docker_client(image, binary, options, args, env=None, script="rpc_mount.py",
         command = [
             "docker", "run", "--rm", "--cidfile", str(cid), "--network", network,
             "--device", "/dev/fuse", "--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined",
-            "-v", str(binary) + ":/usr/local/bin/juicefs:ro",
+            "-v", str(binary) + ":/usr/local/bin/djfs:ro",
             "-v", str(Path(__file__).resolve().parent) + ":/tests:ro",
-            "-e", "JUICEFS_CLI=/usr/local/bin/juicefs",
+            "-e", "DJFS_CLI=/usr/local/bin/djfs",
             *(["-e", "DJFS_LOCAL_READ=0"] if os.getenv("DJFS_LOCAL_READ") == "0" else []), *options,
             "--user", "0:0", "--entrypoint", "python3", image, "/tests/" + script, *args,
         ]
+        if timeout is None:
+            timeout = 600 if network != "host" else 180
         try:
-            return subprocess.run(command, check=True, env=env, timeout=600 if network != "host" else 180,
+            return subprocess.run(command, check=True, env=env, timeout=timeout,
                                   stdout=subprocess.PIPE if capture else None).stdout
         except BaseException:
             if cid.is_file() and cid.read_text().strip():
@@ -274,7 +276,7 @@ def docker_client(image, binary, options, args, env=None, script="rpc_mount.py",
 
 
 @contextlib.contextmanager
-def mount_fixture(storage="s3", shards=0, *, postgres_options=(), network_args=None, extra_ports=()):
+def mount_fixture(storage="s3", shards=0, *, postgres_options=(), network_args=None, extra_ports=(), pool_limit=None):
     """Start a private PostgreSQL database, MinIO bucket, volume and HTTPS Console."""
     pg = Path(subprocess.check_output(["pg_config", "--bindir"], text=True).strip())
     with tempfile.TemporaryDirectory(prefix="djfs-test-") as temp, contextlib.ExitStack() as cleanup:
@@ -482,7 +484,7 @@ def mount_fixture(storage="s3", shards=0, *, postgres_options=(), network_args=N
             if read_port:
                 server_env.update(DJFS_READ_LISTEN=f"127.0.0.1:{read_port}",
                                   DJFS_READ_TLS_CERT=str(cert), DJFS_READ_TLS_KEY=str(key))
-            console = ConsoleProcess(root, cleanup, cport, server_env)
+            console = ConsoleProcess(root, cleanup, cport, server_env, pool_limit=pool_limit)
         console_pid = console.start()
         origin = f"https://127.0.0.1:{cport}"
         opener = urllib.request.build_opener(

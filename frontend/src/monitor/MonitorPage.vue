@@ -1,7 +1,7 @@
 <script setup>
 import Skeleton from "../components/Skeleton.vue";
 import Icon from "../components/Icon.vue";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { api } from "../api.js";
 import { useResource } from "../useResource.js";
 import { stamp } from "../format.js";
@@ -11,38 +11,39 @@ import PoolPanel from "./PoolPanel.vue";
 import RpcPanel from "./RpcPanel.vue";
 import StoragePanel from "./StoragePanel.vue";
 import { useMonitoring } from "./useMonitoring.js";
-import { duration, metricTotal, number, readChannel, serviceStatus } from "./metrics.js";
+import { duration, metricTotal, number, channelLabel, serviceStatus } from "./metrics.js";
 
-const props = defineProps({ page: String });
+const props = defineProps({ page: String, selectedVolume: String });
 defineEmits(["select"]);
 const { data, busy, error, paused, refresh } = useMonitoring();
 const {data: volumes, error: volumeError, refresh: reloadVolumes} = useResource(
   () => props.page,
   (page, signal) => page === "overview" ? api.get("/api/volumes", signal) : null,
 );
+const guideVolume = computed(() => props.page === "overview"
+  ? volumes.value?.find(v => v.Name === props.selectedVolume)?.Name
+  : props.selectedVolume);
 const titles = { overview: "系统概览", metadata: "元数据服务", storage: "对象存储" };
 const md = computed(() => data.value?.Metadata);
 const mounts = computed(() => data.value?.Mounts);
 const operationCount = computed(() => metricTotal(md.value?.Operations, "QPS"));
-const volumeRows = computed(() => {
-  const counts = new Map();
-  for (const s of mounts.value?.Sessions ?? []) {
-    const row = counts.get(s.Volume) || {active: 0, recovering: 0};
-    if (s.State === "recovering") row.recovering++;
-    else row.active++;
-    counts.set(s.Volume, row);
-  }
-  return (volumes.value ?? []).map(v => ({ ...v, ...counts.get(v.Name) }));
-});
-const channels = computed(() => {
-  const results = new Map();
-  for (const s of mounts.value?.Sessions ?? []) {
-    const name = readChannel(s);
-    results.set(name, (results.get(name) ?? 0) + 1);
-  }
-  return Array.from(results, ([name, count]) => ({ name, count })).sort((a,b)=>b.count-a.count);
-});
+const volumeRows = computed(() => (volumes.value ?? []).map(v => ({
+  ...v, ...mounts.value?.VolumeCounts?.[v.Name],
+})));
+const channels = computed(() => Object.entries(mounts.value?.ChannelCounts ?? {})
+  .map(([key,count]) => ({ name:channelLabel(key), count })).sort((a,b) => b.count-a.count));
 const section = ref("pools");
+const recoveryOffset = ref(0), pageSize = 50;
+const {data: recovery, error: recoveryError, pending: recoveryPending} = useResource(
+  () => [props.page === "metadata" && section.value === "recovery", data.value?.SampledAt, recoveryOffset.value],
+  ([selected, stamp, offset], signal) => selected && stamp
+    ? api.get("/api/monitoring?" + new URLSearchParams({view:"sessions",state:"recovery",limit:pageSize,offset}), signal)
+    : null,
+);
+watch(recovery, sample => {
+  if (sample && recoveryOffset.value && recoveryOffset.value >= sample.Total)
+    recoveryOffset.value = Math.max(0, Math.floor((sample.Total-1)/pageSize)*pageSize);
+});
 const sections = { pools: "连接池", rpc: "RPC 性能", recovery: "会话恢复" };
 function reload() {
   refresh();
@@ -90,21 +91,22 @@ function reload() {
             <p v-if="!md" class="note" :class="data.Status === 'idle' ? 'muted' : 'warn'">
               {{ data.Status === "idle" ? "服务将在需要处理元数据请求时启动。" :
                 data.Status === "offline" ? "请检查元数据服务进程和 Console 的会话目录。" :
-                "无法读取服务指标，请检查配套 CLI 版本和本机服务连接。" }}
+                "无法读取服务指标，请检查 djfs 版本和本机服务连接。" }}
             </p>
             <a v-if="page === 'overview'" href="#metadata">查看连接池和 RPC 性能 →</a>
           </section>
           <section class="panel channel-panel">
-            <div class="bar"><h2>客户端读取通道</h2><span class="muted">挂载数</span></div>
+            <div class="bar"><h2>元数据读取通道</h2><span class="muted">挂载数</span></div>
             <div v-for="item in channels" :key="item.name" class="channel-item">
               <div>{{ item.name }}<strong>{{ item.count }}</strong></div>
-              <progress :value="item.count" :max="mounts.Sessions.length" :aria-label="item.name" />
+              <progress :value="item.count" :max="mounts.Active + mounts.Recovering" :aria-label="item.name" />
             </div>
             <div v-if="!channels.length" class="empty">
               <Icon name="network" :size="24" /><p>当前没有 RPC 挂载</p>
-              <a href="#files">前往文件系统查看连接指南</a>
+              <button v-if="guideVolume" class="link" @click="$emit('select', guideVolume, 'connection')">查看 {{ guideVolume }} 的连接指南</button>
+              <a v-else href="#files">选择文件系统</a>
             </div>
-            <p class="note muted">按当前读取连接统计。写入、文件锁和 STS 仍经过 Console。</p>
+            <p class="note muted">元数据修改、文件锁和 STS 凭证请求经过 Console。客户端直接读写对象存储中的文件内容。</p>
           </section>
         </div>
         <template v-if="page === 'overview'">
@@ -115,7 +117,7 @@ function reload() {
             <DataTable class="metric-table" v-else :headers="['卷名','租户','数据库','活跃 RPC 挂载','恢复中','操作']" :rows="volumeRows"
               empty="在文件系统页面创建或接入卷后，可在这里查看挂载状态。" v-slot="{row, labels}">
               <td :data-label="labels[0]"><button class="link" @click="$emit('select',row.Name,'status')">{{ row.Name }}</button></td>
-              <td :data-label="labels[1]">{{ row.Tenant }}</td><td :data-label="labels[2]">{{ row.Engine }}</td><td :data-label="labels[3]">{{ row.active || 0 }}</td><td :data-label="labels[4]">{{ row.recovering || 0 }}</td>
+              <td :data-label="labels[1]">{{ row.Tenant }}</td><td :data-label="labels[2]">{{ row.Engine }}</td><td :data-label="labels[3]">{{ row.Active || 0 }}</td><td :data-label="labels[4]">{{ row.Recovering || 0 }}</td>
               <td :data-label="labels[5]"><div class="actions"><button @click="$emit('select',row.Name,'sessions')">挂载客户端</button>
                 <button @click="$emit('select',row.Name,'connection')">连接指南</button></div></td>
             </DataTable>
@@ -132,13 +134,20 @@ function reload() {
               <div><dt>重试次数</dt><dd>{{ mounts.RecoveryRetries }}</dd></div><div><dt>恢复失败</dt><dd>{{ mounts.RecoveryFailures }}</dd></div>
               <div><dt>最近成功恢复</dt><dd>{{ stamp(mounts.LastRecovery) }}</dd></div>
             </dl>
-            <p class="muted note">Console 重启后可重新连接仍在运行的原会话。元数据服务退出或会话过期后，客户端需要重新挂载。</p>
-            <DataTable class="metric-table" :headers="['卷名','SID','恢复状态','最近恢复时间']"
-              :rows="mounts.Sessions.filter(s=>s.State==='recovering'||s.RecoveredAt)"
+            <p class="muted note">Console 重启后可重新连接仍在运行的原会话。元数据服务退出或会话过期后，请在客户端卸载原挂载点，使用连接指南中的命令重新挂载。</p>
+            <p v-if="recoveryError" class="error" role="alert">{{ recoveryError }}</p>
+            <Skeleton v-else-if="recoveryPending" />
+            <DataTable v-else class="metric-table" :headers="['卷名','SID','恢复状态','最近恢复时间']"
+              :rows="recovery?.Sessions"
               empty="当前没有正在恢复或已恢复的挂载" v-slot="{row, labels}">
               <td :data-label="labels[0]"><button class="link" @click="$emit('select',row.Volume,'sessions')">{{ row.Volume }}</button></td>
               <td :data-label="labels[1]">{{row.Metadata?.SID || '—'}}</td><td :data-label="labels[2]">{{ row.State==="recovering" ? "恢复中" : "已恢复" }}</td><td :data-label="labels[3]">{{stamp(row.RecoveredAt)}}</td>
             </DataTable>
+            <div class="pagination" v-if="recovery && recovery.Total > pageSize">
+              <span>共 {{ recovery.Total }} 条 · 第 {{ recoveryOffset / pageSize + 1 }} / {{ Math.ceil(recovery.Total / pageSize) }} 页</span>
+              <button @click="recoveryOffset -= pageSize" :disabled="!recoveryOffset">上一页</button>
+              <button @click="recoveryOffset += pageSize" :disabled="recoveryOffset + pageSize >= recovery.Total">下一页</button>
+            </div>
           </section>
           <p v-else-if="!md" class="empty">待元数据服务提供运行指标后显示。</p>
           <PoolPanel v-else-if="section === 'pools'" :pools="md.Pools" />

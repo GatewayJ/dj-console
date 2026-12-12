@@ -30,7 +30,7 @@ const cellPageSize = 64 << 10
 
 var (
 	ErrCellRequest = errors.New("字段、主键或分页位置无效")
-	ErrCellChanged = errors.New("这条记录已更新，请重新打开字段详情")
+	ErrCellChanged = errors.New("这条记录已更新，请重新读取最新版本")
 	ErrCellMissing = errors.New("这条记录已移除，请刷新表格")
 )
 

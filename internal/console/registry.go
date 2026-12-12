@@ -89,6 +89,7 @@ func (s *server) finishRegistration(ctx context.Context, p filesystem.Profile, a
 			return err
 		}
 		s.closeMountsIf(func(m *mountSession) bool { return m.setting.Name == p.Name })
+		delete(s.records.Destroys, p.Name)
 		delete(s.records.Connections, p.Name)
 		delete(s.samples, p.Name)
 		if retired != "" {

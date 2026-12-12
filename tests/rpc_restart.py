@@ -16,20 +16,35 @@ import time
 from rpc_mount import CLI, ROOT, docker_client, launch, listening, mount_client, wait_for
 
 
+def previous_cli(directory):
+    current = directory / "djfs"
+    return current if current.is_file() else directory / "juicefs"
+
+
 class ConsoleProcess:
-    def __init__(self, root, cleanup, port, env, *, binaries=None):
+    def __init__(self, root, cleanup, port, env, *, binaries=None, pool_limit=None):
         self.root, self.cleanup, self.port, self.env = root, cleanup, port, env
-        self.cli = binaries / "juicefs" if binaries else CLI
+        self.cli = previous_cli(binaries) if binaries else CLI
         self.console = (binaries or ROOT / "bin") / "juicefs-console"
         self.process = None
         self.metadata = None
-        limit = os.getenv("DJFS_TEST_POOL_LIMIT")
-        if limit:
-            self.metadata, log = launch(root, cleanup, [
-                self.console, "meta-server", "-juicefs", self.cli,
-                "-mount-state-dir", root / "sessions", "-max-open-conns", limit,
-            ], env, "metadata")
-            wait_for(lambda: (root / "sessions/metadata.sock").is_socket(), self.metadata, log)
+        self.pool_limit = pool_limit or os.getenv("DJFS_TEST_POOL_LIMIT")
+        if self.pool_limit:
+            self.start_metadata()
+
+    def start_metadata(self):
+        self.metadata, log = launch(self.root, self.cleanup, [
+            self.console, "meta-server", "-juicefs", self.cli,
+            "-mount-state-dir", self.root / "sessions", "-max-open-conns", str(self.pool_limit),
+        ], self.env, "metadata")
+
+        def ready():
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(1)
+                sock.connect(str(self.root / "sessions/metadata.sock"))
+            return True
+
+        wait_for(ready, self.metadata, log)
 
     def start(self):
         self.process, log = launch(self.root, self.cleanup, [
@@ -54,7 +69,7 @@ class ContainerConsole:
         common = [
             "--network=host", "--user", f"{os.getuid()}:{os.getgid()}",
             "-v", f"{state}:/sessions", "-v", f"{ROOT}/bin/juicefs-console:/usr/local/bin/juicefs-console:ro",
-            "-v", f"{CLI}:/usr/local/bin/juicefs:ro", "--entrypoint", "/usr/local/bin/juicefs-console",
+            "-v", f"{CLI}:/usr/local/bin/djfs:ro", "--entrypoint", "/usr/local/bin/juicefs-console",
         ]
         name = "djfs-test-" + secrets.token_hex(6)
         self.name = name
@@ -95,8 +110,11 @@ class ContainerConsole:
                        check=True, stdout=subprocess.DEVNULL)
 
 
-def wait_marker(path, future=None):
-    deadline = time.monotonic() + 45
+MARKER_TIMEOUT = 45
+
+
+def wait_marker(path, future=None, *, timeout=MARKER_TIMEOUT):
+    deadline = time.monotonic() + timeout
     while not path.exists():
         if (path.parent / "abort").exists():
             raise RuntimeError("restart verification interrupted")
@@ -132,51 +150,58 @@ def client(uri, cert, tokenfile, signals):
     with tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as cleanup:
         one, two = [mount_client(Path(temp), cleanup, CLI, uri, env, name, ["--cache-size", "0"])
                     for name in ("first", "second")]
-        mounts = mount_ids([one, two])
-        assert len(mounts) == 2
-        with (one / "restart-lock").open("x+b", buffering=0) as held, \
-             (one / "restart-unlinked").open("x+b", buffering=0) as unlinked:
-            held.write(b"before")
-            unlinked.write(b"unlinked")
-            os.fsync(held.fileno())
-            os.fsync(unlinked.fileno())
-            (one / "restart-unlinked").unlink()
-            inode = os.fstat(unlinked.fileno()).st_ino
-            fcntl.flock(held, fcntl.LOCK_EX)
-            fcntl.lockf(held, fcntl.LOCK_EX, 32, 4096)
-            def contender(blocked):
-                subprocess.run([sys.executable, __file__, "--locks", two / "restart-lock", str(int(blocked))],
-                               check=True, timeout=15)
+        # Keep FUSE file descriptors out of the process that restarts the Console.
+        # Linux may flush inherited FUSE descriptors when a subprocess closes them.
+        subprocess.run([sys.executable, __file__, "--exercise", one, two, signals],
+                       check=True, timeout=150)
+
+
+def exercise_mounts(one, two, signals):
+    mounts = mount_ids([one, two])
+    assert len(mounts) == 2
+    with (one / "restart-lock").open("x+b", buffering=0) as held, \
+         (one / "restart-unlinked").open("x+b", buffering=0) as unlinked:
+        held.write(b"before")
+        unlinked.write(b"unlinked")
+        os.fsync(held.fileno())
+        os.fsync(unlinked.fileno())
+        (one / "restart-unlinked").unlink()
+        inode = os.fstat(unlinked.fileno()).st_ino
+        fcntl.flock(held, fcntl.LOCK_EX)
+        fcntl.lockf(held, fcntl.LOCK_EX, 32, 4096)
+        def contender(blocked):
+            subprocess.run([sys.executable, __file__, "--locks", two / "restart-lock", str(int(blocked))],
+                           check=True, timeout=15)
+        contender(True)
+        for step in (1, 2):
+            (signals / f"ready-{step}").touch()
+            wait_marker(signals / f"down-{step}")
+            (signals / f"attempt-{step}").touch()
+            (one / f"during-outage-{step}").mkdir()
+            assert (two / f"during-outage-{step}").is_dir()
             contender(True)
-            for step in (1, 2):
-                (signals / f"ready-{step}").touch()
-                wait_marker(signals / f"down-{step}")
-                (signals / f"attempt-{step}").touch()
-                (one / f"during-outage-{step}").mkdir()
-                assert (two / f"during-outage-{step}").is_dir()
-                contender(True)
-                assert mount_ids([one, two]) == mounts
-                assert os.fstat(unlinked.fileno()).st_ino == inode
-                assert os.fstat(unlinked.fileno()).st_nlink == 0
-                assert not (two / "restart-unlinked").exists()
-                assert os.pread(held.fileno(), 6, 0) == b"before"
-                assert os.pread(unlinked.fileno(), 8, 0) == b"unlinked"
-                data = bytes([step]) * (2**20 + 7)
-                for fd in (held.fileno(), unlinked.fileno()):
-                    assert os.pwrite(fd, data, 8192) == len(data)
-                    os.fsync(fd)
-                    assert os.pread(fd, len(data), 8192) == data
-                with (two / "restart-lock").open("rb", buffering=0) as reader:
-                    assert os.pread(reader.fileno(), len(data), 8192) == data
-                (signals / f"done-{step}").touch()
-                wait_marker(signals / f"checked-{step}")
-            fcntl.lockf(held, fcntl.LOCK_UN, 32, 4096)
-            fcntl.flock(held, fcntl.LOCK_UN)
-            contender(False)
-        print(f"FUSE mount IDs {list(mounts.values())}, open unlinked inode {inode}; lock release verified", flush=True)
+            assert mount_ids([one, two]) == mounts
+            assert os.fstat(unlinked.fileno()).st_ino == inode
+            assert os.fstat(unlinked.fileno()).st_nlink == 0
+            assert not (two / "restart-unlinked").exists()
+            assert os.pread(held.fileno(), 6, 0) == b"before"
+            assert os.pread(unlinked.fileno(), 8, 0) == b"unlinked"
+            data = bytes([step]) * (2**20 + 7)
+            for fd in (held.fileno(), unlinked.fileno()):
+                assert os.pwrite(fd, data, 8192) == len(data)
+                os.fsync(fd)
+                assert os.pread(fd, len(data), 8192) == data
+            with (two / "restart-lock").open("rb", buffering=0) as reader:
+                assert os.pread(reader.fileno(), len(data), 8192) == data
+            (signals / f"done-{step}").touch()
+            wait_marker(signals / f"checked-{step}")
+        fcntl.lockf(held, fcntl.LOCK_UN, 32, 4096)
+        fcntl.flock(held, fcntl.LOCK_UN)
+        contender(False)
+    print(f"FUSE mount IDs {list(mounts.values())}, open unlinked inode {inode}; lock release verified", flush=True)
 
 
-def verify_restarts(server, pid, root, cert, tokenfile, uri, pg_command, image, refresh_sts):
+def verify_restarts(server, pid, root, cert, tokenfile, uri, pg_command, image, refresh_sts=None):
     signals = root / "signals"
     signals.mkdir()
     # The container client writes markers using its own UID.
@@ -197,6 +222,7 @@ def verify_restarts(server, pid, root, cert, tokenfile, uri, pg_command, image, 
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run_client)
+        stopped = False
         try:
             for step in (1, 2):
                 wait_marker(signals / f"ready-{step}", future)
@@ -204,6 +230,7 @@ def verify_restarts(server, pid, root, cert, tokenfile, uri, pg_command, image, 
                 labels = [r.split("|")[0] for r in before]
                 assert sorted(labels) == ["flock", "plock", "session", "session", "sustained"], before
                 server.stop(force=step == 2)
+                stopped = True
                 with socket.socket() as check:
                     assert check.connect_ex(("127.0.0.1", server.port)) == errno.ECONNREFUSED
                 assert rows() == before
@@ -214,20 +241,26 @@ def verify_restarts(server, pid, root, cert, tokenfile, uri, pg_command, image, 
                 if future.done():
                     future.result()
                 next_pid = server.start()
+                stopped = False
                 assert next_pid != pid
                 wait_marker(signals / f"done-{step}", future)
                 assert rows() == before
-                refresh_sts()
+                if refresh_sts:
+                    refresh_sts()
                 print(f"{type(server).__name__} PID {pid} -> {next_pid}, step {step}: {before}", flush=True)
                 pid = next_pid
                 (signals / f"checked-{step}").touch()
             future.result(timeout=40)
         finally:
             (signals / "abort").touch()
+            if stopped:
+                server.start()
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "--locks":
         check_locks(Path(sys.argv[2]), bool(int(sys.argv[3])))
+    elif sys.argv[1] == "--exercise":
+        exercise_mounts(*(Path(arg) for arg in sys.argv[2:]))
     else:
         client(sys.argv[1], Path("/client/ca.pem"), Path("/client/volume.token"), Path("/signals"))

@@ -1,6 +1,7 @@
 import { shallowRef } from "vue";
 
 export const notice = shallowRef(null);
+export const activeUploads = shallowRef(0);
 let timer;
 export function notify(message, failed = false) {
   clearTimeout(timer);

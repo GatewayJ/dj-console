@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"strings"
@@ -61,7 +62,7 @@ func (m *rpcMeta) probeWorker(attempt *reconnectAttempt) {
 		case <-m.ctx.Done():
 			attempt.err = context.Cause(m.ctx)
 			return
-		case <-time.After(delay):
+		case <-time.After(delay/2 + rand.N(delay/2)):
 		}
 		ctx, stop := context.WithTimeout(m.ctx, 5*time.Second)
 		attempt.err = m.probeOnce(ctx)

@@ -84,11 +84,14 @@ func (s *server) registerVolume(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) updateConnection(w http.ResponseWriter, r *http.Request) {
-	var q struct{ Tenant, MetaURL, Password, Bucket, AccessKey, SecretKey string }
+	var q struct {
+		Tenant, MetaURL, Password, Bucket, AccessKey, SecretKey string
+		ClearPassword                                           bool
+	}
 	if !body(w, r, &q) {
 		return
 	}
-	s.saveConnection(w, r, externalInput{Name: r.PathValue("name"), Mode: "update", Tenant: q.Tenant, MetaURL: q.MetaURL, Password: q.Password, Bucket: q.Bucket, AccessKey: q.AccessKey, SecretKey: q.SecretKey})
+	s.saveConnection(w, r, externalInput{Name: r.PathValue("name"), Mode: "update", ClearPassword: q.ClearPassword, Tenant: q.Tenant, MetaURL: q.MetaURL, Password: q.Password, Bucket: q.Bucket, AccessKey: q.AccessKey, SecretKey: q.SecretKey})
 }
 
 func (s *server) saveConnection(w http.ResponseWriter, r *http.Request, q externalInput) {

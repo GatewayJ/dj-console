@@ -40,7 +40,8 @@ export function actionSpec(op, preset, volume, directory) {
       label: "输入完整路径确认删除（包含目录内容）",
       placeholder: preset.Path,
     });
-  if (op === "backup")
+  if (op === "backup") {
+    const jsonFormat = values => values.BackupFormat === "json";
     fields.push(
       {
         name: "BackupFormat",
@@ -50,16 +51,18 @@ export function actionSpec(op, preset, volume, directory) {
           ["binary", "二进制全卷备份"],
         ],
       },
-      { name: "Path", label: "备份范围（JSON）", value: "/", required: false },
+      { name: "Path", label: "备份范围（JSON）", value: "/", required: false, when: jsonFormat },
       {
         name: "SkipTrash",
         label: "回收站（JSON）",
+        when: jsonFormat,
         options: [
           ["no", "包含"],
           ["yes", "跳过"],
         ],
       },
     );
+  }
   if (op === "recover")
     fields.push(
       { name: "TargetURL", label: "新的空元数据服务 META-URL" },
@@ -137,8 +140,8 @@ export function actionSpec(op, preset, volume, directory) {
     });
   if (op === "quota-set")
     fields.push(
-      num("Capacity", "容量上限（GiB）"),
-      num("Inodes", "inode 上限"),
+      { ...num("Capacity", "容量上限（GiB）"), max: 2 ** 32 },
+      { ...num("Inodes", "inode 上限"), max: Number.MAX_SAFE_INTEGER },
     );
   if (op === "settings") {
     fields.push(
@@ -147,8 +150,8 @@ export function actionSpec(op, preset, volume, directory) {
       num("TrashDays", "回收站保留天数"),
       num("UploadLimit", "上传限速（Mbps）"),
       num("DownloadLimit", "下载限速（Mbps）"),
-      { name: "MinVersion", label: "最低客户端版本", required: false },
-      { name: "MaxVersion", label: "最高客户端版本", required: false },
+      { name: "MinVersion", label: "最低客户端版本", required: Boolean(preset.MinVersion) },
+      { name: "MaxVersion", label: "最高客户端版本", required: Boolean(preset.MaxVersion) },
     );
     for (const field of fields) field.value = preset[field.name];
   }
@@ -217,7 +220,7 @@ export function actionSpec(op, preset, volume, directory) {
         : op === "rename"
           ? "目标路径存在时按 POSIX 重命名规则替换目标。"
           : op === "settings"
-            ? "只提交修改过的项目。容量、inode 上限和限速填 0 表示无限制，回收站保留天数填 0 表示关闭。"
+            ? "容量、inode 上限和限速填 0 表示无限制，回收天数填 0 表示关闭。版本限制使用文件系统客户端版本，例如 1.4.0。已有版本限制不能清空，最低版本只能提高。"
             : op === "verify-backup"
               ? "在独立的临时数据库中导入这份元数据，并检查是否可读取。"
               : "目标文件系统 · " + volume;
@@ -225,7 +228,9 @@ export function actionSpec(op, preset, volume, directory) {
     title: ops[op],
     fields,
     help:
-      op === "disable-trash"
+      op === "quota-set"
+        ? "容量和 inode 上限至少有一项大于零。"
+        : op === "disable-trash"
         ? "关闭后将清空现有回收站，以后删除的文件将直接清除。"
         : help,
   };
@@ -242,7 +247,11 @@ export function actionPayload(op, preset, data) {
     if (data[k] === "") delete data[k];
     else if (k in data) data[k] = Number(data[k]);
   }
+  if (op === "quota-set" && !(data.Capacity > 0 || data.Inodes > 0))
+    throw new Error("容量和 inode 上限至少有一项大于零。");
   if (op === "settings") {
+    if (["MinVersion", "MaxVersion"].some(key => preset[key] && data[key] === ""))
+      throw new Error("已有的客户端版本限制不能清空。");
     const changes = Object.entries(data).filter(
       ([name, value]) => value !== "" && value !== preset[name],
     );

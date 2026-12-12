@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
+import { checkMonitorPagination } from "./monitor-pagination.mjs";
 
 const { origin, username, password, volume, phase } = JSON.parse(readFileSync(0, "utf8"));
 const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || undefined });
@@ -103,6 +104,7 @@ try {
     await button("连接指南").click();
     await button("撤销 Token").click();
     assert.equal(await button("确认撤销").isDisabled(),true);
+    await page.getByText("刚读取到 2 个活跃 RPC 挂载。确认前新接入的挂载也会中断。", {exact:true}).waitFor();
     await page.locator(".confirm-volume input").fill(volume);
     assert.equal(await button("确认撤销").isEnabled(),true);
     await page.keyboard.press("Escape");
@@ -131,6 +133,7 @@ try {
         await button("连接池").click();
       }
     }
+    await checkMonitorPagination(browser, origin);
     console.log("PASS overview, pools, RPC filter and sort, STS, session locks, per-volume RPC and mobile layouts");
   }
   assert.deepEqual(errors,[]);

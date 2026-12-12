@@ -57,34 +57,40 @@ export const fieldNames = {
   XattrFlag: "写入模式",
   Data: "内容",
 };
+const numericLimits = {
+  Depth: [0, 255], Entries: [0, 255], Threads: [0, 255],
+  UID: [0, 4294967294], GID: [0, 4294967294],
+  Offset: [0, Number.MAX_SAFE_INTEGER], Length: [0, Number.MAX_SAFE_INTEGER],
+  XattrFlag: [0, 2],
+};
+export function fieldLimits(op, key) {
+  if (key === "Length" && op === "range-read") return [1, 8192];
+  return numericLimits[key];
+}
 export function optionsFor(op, values) {
   const options = {};
   for (const key of fileTools[op].slice(1)) {
     const value = values[key];
     if (key === "Data") {
       if (values.Encoding === "base64") {
-        atob(value);
-        options.Data = value;
+        let decoded;
+        try {
+          decoded = atob(value);
+        } catch {
+          throw new Error("请输入有效的 Base64 内容");
+        }
+        if (decoded.length > 8192) throw new Error("单次写入上限为 8192 字节");
+        options.Data = btoa(decoded);
       } else {
         const bytes = new TextEncoder().encode(value);
         if (bytes.length > 8192) throw new Error("单次写入上限为 8192 字节");
         options.Data = btoa(String.fromCharCode(...bytes));
       }
-    } else if (
-      [
-        "Depth",
-        "Entries",
-        "Threads",
-        "Length",
-        "Offset",
-        "UID",
-        "GID",
-        "XattrFlag",
-      ].includes(key)
-    ) {
+    } else if (fieldLimits(op, key)) {
+      const [min, max] = fieldLimits(op, key);
       const number = Number(value);
-      if (value === "" || !Number.isSafeInteger(number) || number < 0)
-        throw new Error("请输入有效的非负整数");
+      if (value === "" || !Number.isSafeInteger(number) || number < min || number > max)
+        throw new Error(`${fieldNames[key]}须为 ${min} 至 ${max} 的整数`);
       options[key] = number;
     } else if (["AccessTime", "ModifyTime"].includes(key))
       options[key] = new Date(value).toISOString();

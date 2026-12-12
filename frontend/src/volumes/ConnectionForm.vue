@@ -26,6 +26,7 @@ const writable = ref(true),
   tenant = ref(""),
   meta = ref(""),
   password = ref(""),
+  clearPassword = ref(false),
   endpoint = ref(""),
   bucket = ref(""),
   ak = ref(""),
@@ -101,6 +102,7 @@ async function submit() {
       form.MountAccess = writable.value ? "read-write" : "read-only";
       form.DirectoryQuota = directoryQuota.value;
     } else if (!isNew) Object.assign(form, { MetaURL: meta.value, Password: password.value });
+    if (edit && clearPassword.value) Object.assign(form, { Password: "", ClearPassword: true });
     if (isNew && defaults.data.value.Endpoints?.length) form.Endpoint = endpoint.value;
     else if (edit && defaults.data.value.canFormat)
       Object.assign(form, {
@@ -122,13 +124,22 @@ async function submit() {
     busy.value = false;
   }
 }
+defineExpose({ busy });
 const d = defaults.data,
   loadError = defaults.error;
 </script>
 <template>
-  <p v-if="loadError" class="error">{{ loadError }}</p>
-  <Skeleton v-else-if="!d" />
-  <p v-else-if="isNew && !d.CanCreate" class="error">创建文件系统需要配置 PostgreSQL 和对象存储。</p>
+  <template v-if="loadError || (d && isNew && !d.CanCreate)">
+    <p class="error" role="alert">{{ loadError || "创建文件系统需要配置 PostgreSQL 和对象存储。" }}</p>
+    <div class="actions">
+      <button type="button" @click="defaults.refresh">重新读取配置</button>
+      <button type="button" @click="emit('close')">关闭</button>
+    </div>
+  </template>
+  <div v-else-if="!d">
+    <Skeleton />
+    <button type="button" @click="emit('close')">取消</button>
+  </div>
   <form v-else class="form" @submit.prevent="submit">
     <p class="muted">
       {{
@@ -142,7 +153,7 @@ const d = defaults.data,
     <template v-if="!edit">
       <label>
         JuiceFS 卷名
-        <input
+        <input :disabled="busy"
           name="Name"
           ref="input"
           v-model="name"
@@ -154,7 +165,7 @@ const d = defaults.data,
       </label>
       <label>
         {{ isNew ? "所属租户（默认使用卷名）" : "所属租户" }}
-        <input
+        <input :disabled="busy"
           name="Tenant"
           v-model="tenant"
           :pattern="d.NamePattern"
@@ -165,35 +176,35 @@ const d = defaults.data,
     </template>
     <div v-if="isNew" class="format-fields">
       <label>卷容量上限（GiB）
-        <input name="Capacity" type="number" min="0" max="4294967296" step="1" v-model.number="formatOptions.Capacity" placeholder="0 表示无限制" />
+        <input :disabled="busy" name="Capacity" type="number" min="0" max="4294967296" step="1" v-model.number="formatOptions.Capacity" placeholder="0 表示无限制" />
       </label>
       <label>inode 数量上限
-        <input name="Inodes" type="number" min="0" :max="Number.MAX_SAFE_INTEGER" step="1" v-model.number="formatOptions.Inodes" placeholder="0 表示无限制" />
+        <input :disabled="busy" name="Inodes" type="number" min="0" :max="Number.MAX_SAFE_INTEGER" step="1" v-model.number="formatOptions.Inodes" placeholder="0 表示无限制" />
       </label>
       <label>回收站保留天数
-        <input name="TrashDays" type="number" min="0" max="36500" step="1" v-model.number="formatOptions.TrashDays" placeholder="默认 1 天，0 表示关闭" />
+        <input :disabled="busy" name="TrashDays" type="number" min="0" max="36500" step="1" v-model.number="formatOptions.TrashDays" placeholder="默认 1 天，0 表示关闭" />
       </label>
       <label>数据压缩算法
-        <select name="Compression" v-model="formatOptions.Compression">
+        <select :disabled="busy" name="Compression" v-model="formatOptions.Compression">
           <option :value="undefined">默认（不压缩）</option>
           <option value="lz4">lz4</option>
           <option value="zstd">zstd</option>
         </select>
       </label>
       <label>数据块大小
-        <select name="BlockSizeKiB" v-model="formatOptions.BlockSizeKiB">
+        <select :disabled="busy" name="BlockSizeKiB" v-model="formatOptions.BlockSizeKiB">
           <option :value="undefined">默认（4 MiB）</option>
           <option v-for="size in blockSizesKiB" :key="size" :value="size">
             {{ size < 1024 ? size + " KiB" : size / 1024 + " MiB" }}
           </option>
         </select>
       </label>
-      <label><input type="checkbox" name="EnableACL" v-model="formatOptions.EnableACL" /> 启用 POSIX ACL（启用后无法关闭）</label>
+      <label><input :disabled="busy" type="checkbox" name="EnableACL" v-model="formatOptions.EnableACL" /> 启用 POSIX ACL（启用后无法关闭）</label>
     </div>
     <fieldset v-if="isNew" class="mount-permissions">
       <legend>卷 Token 访问权限</legend>
       <template v-if="independent">
-        <label><input type="checkbox" name="WriteFiles" v-model="writable" /> 写入文件</label>
+        <label><input :disabled="busy" type="checkbox" name="WriteFiles" v-model="writable" /> 写入文件</label>
         <p class="muted">{{ writable ? "允许读写文件" : "仅允许读取文件" }}，同样适用于本卷的独立数据库账号。</p>
       </template>
       <p v-else>卷 Token 允许读写文件。数据库主账号的权限由 PostgreSQL 管理。</p>
@@ -211,7 +222,7 @@ const d = defaults.data,
           </select>
         </label>
         <template v-if="independent">
-          <label><input type="checkbox" name="DirectoryQuota" v-model="directoryQuota" /> 管理目录配额（仅限数据库直连）</label>
+          <label><input :disabled="busy" type="checkbox" name="DirectoryQuota" v-model="directoryQuota" /> 管理目录配额（仅限数据库直连）</label>
           <SecretField
             label="独立数据库账号密码（META_PASSWORD）"
             name="MountPassword"
@@ -226,18 +237,19 @@ const d = defaults.data,
       </div>
     </details>
     <template v-else>
-      <SecretField
+      <SecretField :disabled="busy"
         label="META-URL"
         name="MetaURL"
         v-model="meta"
         required
         placeholder="postgres://user@host:5432/database?sslmode=require"
       />
-      <SecretField label="数据库密码" name="Password" v-model="password" initially-hidden />
+      <SecretField label="数据库密码" name="Password" v-model="password" :disabled="busy || (edit && clearPassword)" :placeholder="edit ? '留空保留当前密码' : ''" initially-hidden />
+      <label v-if="edit"><input :disabled="busy" type="checkbox" v-model="clearPassword" /> 清除当前数据库密码</label>
     </template>
     <label v-if="isNew && d.Endpoints?.length">
       对象存储
-      <select name="Endpoint" v-model="endpoint">
+      <select :disabled="busy" name="Endpoint" v-model="endpoint">
         <option v-for="e in d.Endpoints" :key="e.Endpoint" :value="e.Endpoint">
           {{ e.Name ? e.Name + "（" + e.Endpoint + "）" : e.Endpoint }}
         </option>
@@ -246,15 +258,15 @@ const d = defaults.data,
     <template v-else-if="edit && d.canFormat">
       <label>
         {{ edit ? "S3 桶地址" : "S3 服务地址" }}
-        <input name="Bucket" v-model="bucket" required />
+        <input :disabled="busy" name="Bucket" v-model="bucket" required />
       </label>
-      <SecretField
+      <SecretField :disabled="busy"
         name="AccessKey"
         label="S3 Access Key"
         v-model="ak"
         required
       />
-      <SecretField
+      <SecretField :disabled="busy"
         name="SecretKey"
         label="S3 Secret Key"
         initially-hidden
@@ -265,9 +277,9 @@ const d = defaults.data,
     <div role="alert" class="error">{{ error }}</div>
     <div class="actions">
       <button type="submit" class="primary" :disabled="busy">
-        {{ edit ? "保存连接" : isNew ? "提交初始化" : "验证并接入" }}
+        {{ busy ? "正在提交…" : edit ? "保存连接" : isNew ? "提交初始化" : "验证并接入" }}
       </button>
-      <button type="button" @click="emit('close')">取消</button>
+      <button type="button" :disabled="busy" @click="emit('close')">取消</button>
     </div>
   </form>
 </template>

@@ -8,9 +8,24 @@
   "tags": [{"name": "会话"}, {"name": "部署"}, {"name": "卷"}, {"name": "文件"}, {"name": "任务"}, {"name": "CLI"}],
   "security": [{"adminSession": []}],
   "paths": {
-    "/api/monitoring": {"get": {"tags": ["部署"], "summary": "读取元数据服务、数据库连接池、会话、RPC 与 STS 指标", "responses": {"200": {"description": "成功", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Monitoring"}}}}, "401": {"$ref": "#/components/responses/E401"}, "404": {"$ref": "#/components/responses/E404"}}, "description": "省略 volume 时返回 Metadata 与 Mounts。指定 volume 后仅返回该卷的 Sessions、Operations、采样时间与服务状态。服务空闲时查询不会启动服务。每秒请求数覆盖最近 60 秒，延迟单位为毫秒。", "parameters": [{"name": "volume", "in": "query", "schema": {"type": "string"}}]}},
+    "/api/monitoring": {
+      "get": {
+        "tags": ["部署"],
+        "summary": "读取元数据服务、数据库连接池、会话、RPC 与 STS 指标",
+        "description": "省略 view 返回完整监控数据。单独指定 volume 返回该卷的会话与 RPC 指标。summary 返回全部卷的汇总，sessions 查询会话，operations 仅查询指定卷的 RPC 指标。空闲时查询不会启动服务。QPS 统计最近 60 秒，延迟单位为毫秒。",
+        "parameters": [
+          {"name": "view", "in": "query", "description": "监控视图。省略时保留完整响应。", "schema": {"type": "string", "enum": ["summary", "sessions", "operations"]}},
+          {"name": "volume", "in": "query", "description": "选择卷名。operations 和 sids 查询需要指定卷名，summary 查询覆盖全部卷。", "schema": {"type": "string"}},
+          {"name": "offset", "in": "query", "description": "sessions 分页起点。从 0 开始，超过总数返回空页。", "schema": {"type": "integer", "minimum": 0, "default": 0}},
+          {"name": "limit", "in": "query", "description": "sessions 每页返回的最多条数。", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}},
+          {"name": "state", "in": "query", "description": "sessions 分页筛选。recovery 包含正在恢复和已经恢复的挂载。", "schema": {"type": "string", "enum": ["recovery"]}},
+          {"name": "sids", "in": "query", "description": "在 sessions 视图中按当前页的原生 SID 查询 RPC 详情。需要指定 volume，省略 offset、limit 和 state。最多 100 个 SID，使用逗号分隔。空值仅查询尚未关联 SID 的 RPC 会话数量。", "schema": {"type": "array", "maxItems": 100, "items": {"type": "integer", "format": "int64", "minimum": 1}}, "style": "form", "explode": false, "allowEmptyValue": true, "example": [1, 2]}
+        ],
+        "responses": {"200": {"description": "成功", "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/Monitoring"}, {"$ref": "#/components/schemas/VolumeMonitoring"}, {"$ref": "#/components/schemas/MonitoringSessionPage"}, {"$ref": "#/components/schemas/VolumeOperations"}]}}}}, "401": {"$ref": "#/components/responses/E401"}, "404": {"$ref": "#/components/responses/E404"}, "400": {"$ref": "#/components/responses/E400"}}
+      }
+    },
     "/api/client-binary/info": {"get": {"tags": ["CLI"], "summary": "读取客户端平台、版本和 SHA-256", "responses": {"200": {"description": "成功", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ClientArtifact"}}}}, "401": {"$ref": "#/components/responses/E401"}, "404": {"$ref": "#/components/responses/E404"}, "503": {"$ref": "#/components/responses/E503"}}}},
-    "/api/client-binary": {"get": {"tags": ["CLI"], "summary": "下载服务器配套的 JuiceFS 客户端", "responses": {"200": {"description": "成功", "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}, "401": {"$ref": "#/components/responses/E401"}, "404": {"$ref": "#/components/responses/E404"}}}},
+    "/api/client-binary": {"get": {"tags": ["CLI"], "summary": "下载服务器配套的 djfs 客户端", "responses": {"200": {"description": "成功", "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}, "401": {"$ref": "#/components/responses/E401"}, "404": {"$ref": "#/components/responses/E404"}}}},
     "/api/volumes/{name}/mount-token/revoke": {"parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}], "post": {"tags": ["卷"], "summary": "撤销卷 Token 并断开原 RPC 挂载", "responses": {"200": {"description": "成功", "content": {"application/json": {"schema": {"type": "object", "properties": {"Revoked": {"type": "boolean"}}}}}}, "400": {"$ref": "#/components/responses/E400"}, "401": {"$ref": "#/components/responses/E401"}, "404": {"$ref": "#/components/responses/E404"}, "409": {"$ref": "#/components/responses/E409"}, "422": {"$ref": "#/components/responses/E422"}, "503": {"$ref": "#/components/responses/E503"}}, "description": "已签发的临时凭证在到期前仍然有效。重新签发后通过 mount-token 下载新 Token。", "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"UUID": {"type": "string"}}, "required": ["UUID"]}}}}}},
     "/api/volumes/{name}/mount-token/rotate": {"parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}], "post": {"tags": ["卷"], "summary": "重新签发卷 Token 并断开原 RPC 挂载", "responses": {"200": {"description": "成功", "content": {"application/json": {"schema": {"type": "object", "properties": {"Revoked": {"type": "boolean"}}}}}}, "400": {"$ref": "#/components/responses/E400"}, "401": {"$ref": "#/components/responses/E401"}, "404": {"$ref": "#/components/responses/E404"}, "409": {"$ref": "#/components/responses/E409"}, "422": {"$ref": "#/components/responses/E422"}, "503": {"$ref": "#/components/responses/E503"}}, "description": "已签发的临时凭证在到期前仍然有效。重新签发后通过 mount-token 下载新 Token。", "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"UUID": {"type": "string"}}, "required": ["UUID"]}}}}}},
     "/api/volumes/{name}/mount-token": {
@@ -220,7 +235,7 @@
     "/api/cli": {
       "get": {
         "tags": ["CLI"],
-        "summary": "列出当前 JuiceFS CLI 命令",
+        "summary": "列出当前 djfs 命令",
         "responses": {
           "200": {
             "description": "成功",
@@ -531,6 +546,7 @@
                   "type": "object",
                   "properties": {
                     "enabled": {"type": "boolean"},
+                    "sampledAt": {"type": "string", "format": "date-time", "description": "四项 Prometheus 指标查询使用的共同时间。"},
                     "values": {"type": "object", "additionalProperties": {"type": "number", "nullable": true}}
                   }
                 }
@@ -822,6 +838,7 @@
         "responses": {
           "200": {
             "description": "成功",
+            "headers": {"X-Next-Cursor": {"description": "有更多匹配记录时，传入下一页 before 参数的任务 ID。", "schema": {"type": "string"}}},
             "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Job"}}}}
           },
           "400": {"$ref": "#/components/responses/E400"},
@@ -926,6 +943,7 @@
         "properties": {
           "ID": {"type": "string"},
           "Volume": {"type": "string"},
+          "BackupStorage": {"type": "string", "description": "成功的备份中记录的对象存储类型，仅 s3 支持恢复到新服务。"},
           "TargetVolume": {"type": "string"},
           "Actor": {"type": "string"},
           "Action": {"type": "string"},
@@ -952,6 +970,7 @@
           "meta": {"type": "string"},
           "host": {"type": "string"},
           "bucket": {"type": "string"},
+          "pendingDestroyUUID": {"type": "string"},
           "localMount": {"type": "string"},
           "canEdit": {"type": "boolean"},
           "canFormat": {"type": "boolean"},
@@ -967,6 +986,7 @@
           "MetaURL": {"type": "string"},
           "Bucket": {"type": "string"},
           "AccessKey": {"type": "string"},
+          "ClearPassword": {"type": "boolean", "description": "清除当前连接密码"},
           "Password": {"type": "string", "format": "password"},
           "SecretKey": {"type": "string", "format": "password"}
         }
@@ -1047,7 +1067,10 @@
       "MetadataSession": {"type": "object", "properties": {"Volume": {"type": "string"}, "SID": {"type": "integer", "format": "int64"}, "PoolID": {"type": "integer", "format": "int64"}, "ReadOnly": {"type": "boolean"}, "LastActivity": {"type": "string", "format": "date-time"}, "OpenFiles": {"type": "integer", "format": "int64"}, "Calls": {"type": "integer", "format": "int64"}, "Failures": {"type": "integer", "format": "int64"}, "LocalReads": {"type": "integer", "format": "int64"}, "DirectReads": {"type": "integer", "format": "int64"}, "ProxyReads": {"type": "integer", "format": "int64"}, "HeartbeatSeconds": {"type": "number"}, "OpenCacheSeconds": {"type": "number"}, "Retries": {"type": "integer"}, "NoBGJob": {"type": "boolean"}, "AtimeMode": {"type": "string"}, "TxRetries": {"type": "integer"}, "MeanMS": {"type": "number"}}},
       "MountStats": {"type": "object", "properties": {"Volume": {"type": "string"}, "Access": {"type": "string"}, "State": {"type": "string"}, "LastActivity": {"type": "string", "format": "date-time"}, "RecoveredAt": {"type": "string", "format": "date-time"}, "ReadStreams": {"type": "integer", "format": "int64"}, "STS": {"$ref": "#/components/schemas/STSStats"}, "Metadata": {"$ref": "#/components/schemas/MetadataSession"}, "LastPoll": {"type": "string", "format": "date-time"}, "RPCRetries": {"type": "integer"}}},
       "StorageStats": {"type": "object", "properties": {"Name": {"type": "string"}, "Endpoint": {"type": "string"}, "ClientEndpoint": {"type": "string"}, "STSMode": {"type": "string"}, "STSEndpoint": {"type": "string"}, "Region": {"type": "string"}, "STSConfigured": {"type": "boolean"}, "STSProblem": {"type": "string"}, "Active": {"type": "integer", "format": "int64"}, "STS": {"$ref": "#/components/schemas/STSStats"}, "Volumes": {"type": "array", "items": {"type": "object", "properties": {"Name": {"type": "string"}, "Buckets": {"type": "array", "items": {"type": "string"}}}}}}},
-      "Monitoring": {"type": "object", "properties": {"SampledAt": {"type": "string", "format": "date-time"}, "ConsoleStartedAt": {"type": "string", "format": "date-time"}, "External": {"type": "boolean"}, "Status": {"type": "string", "enum": ["idle", "online", "offline", "unavailable"]}, "Mounts": {"type": "object", "properties": {"Active": {"type": "integer", "format": "int64"}, "Recovering": {"type": "integer", "format": "int64"}, "Recovered": {"type": "integer", "format": "int64"}, "RecoveryFailures": {"type": "integer", "format": "int64"}, "RecoveryRetries": {"type": "integer", "format": "int64"}, "LastRecovery": {"type": "string", "format": "date-time"}, "STS": {"$ref": "#/components/schemas/STSStats"}, "Sessions": {"type": "array", "items": {"$ref": "#/components/schemas/MountStats"}}, "Storage": {"type": "array", "items": {"$ref": "#/components/schemas/StorageStats"}}, "UnboundVolumes": {"type": "array", "items": {"type": "object", "properties": {"Name": {"type": "string"}, "Reason": {"type": "string"}}}}}}, "Metadata": {"type": "object", "properties": {"Version": {"type": "string"}, "StartedAt": {"type": "string", "format": "date-time"}, "ReadPort": {"type": "string"}, "PoolLimit": {"type": "integer", "format": "int64"}, "LeaseSeconds": {"type": "integer", "format": "int64"}, "Pools": {"type": "array", "items": {"$ref": "#/components/schemas/MetadataPool"}}, "Operations": {"type": "array", "items": {"$ref": "#/components/schemas/RPCOperation"}}}}, "Sessions": {"type": "array", "items": {"$ref": "#/components/schemas/MountStats"}}, "Operations": {"type": "array", "items": {"$ref": "#/components/schemas/RPCOperation"}}}},
+      "Monitoring": {"type": "object", "properties": {"SampledAt": {"type": "string", "format": "date-time"}, "ConsoleStartedAt": {"type": "string", "format": "date-time"}, "External": {"type": "boolean"}, "Status": {"type": "string", "enum": ["idle", "online", "offline", "unavailable"]}, "Mounts": {"type": "object", "properties": {"Active": {"type": "integer", "format": "int64"}, "Recovering": {"type": "integer", "format": "int64"}, "Recovered": {"type": "integer", "format": "int64"}, "RecoveryFailures": {"type": "integer", "format": "int64"}, "RecoveryRetries": {"type": "integer", "format": "int64"}, "LastRecovery": {"type": "string", "format": "date-time"}, "STS": {"$ref": "#/components/schemas/STSStats"}, "Sessions": {"type": "array", "items": {"$ref": "#/components/schemas/MountStats"}}, "Storage": {"type": "array", "items": {"$ref": "#/components/schemas/StorageStats"}}, "UnboundVolumes": {"type": "array", "items": {"type": "object", "properties": {"Name": {"type": "string"}, "Reason": {"type": "string"}}}}, "VolumeCounts": {"type": "object", "description": "summary 视图中每个卷的活跃挂载数和恢复中挂载数。", "additionalProperties": {"type": "object", "properties": {"Active": {"type": "integer", "minimum": 0}, "Recovering": {"type": "integer", "minimum": 0}}}}, "ChannelCounts": {"type": "object", "description": "summary 视图中每种读取通道组合的挂载数。组合可以包含 direct、local 和 proxy，以 + 连接。其他分类为 rpc、stream、unknown 和 recovering。", "additionalProperties": {"type": "integer", "minimum": 0}}}}, "Metadata": {"type": "object", "properties": {"Version": {"type": "string"}, "StartedAt": {"type": "string", "format": "date-time"}, "ReadPort": {"type": "string"}, "PoolLimit": {"type": "integer", "format": "int64"}, "LeaseSeconds": {"type": "integer", "format": "int64"}, "Pools": {"type": "array", "items": {"$ref": "#/components/schemas/MetadataPool"}}, "Operations": {"type": "array", "items": {"$ref": "#/components/schemas/RPCOperation"}}}}}, "required": ["Mounts", "Status", "SampledAt"]},
+      "VolumeMonitoring": {"type": "object", "description": "指定 volume 并省略 view。", "required": ["SampledAt", "Status", "Sessions", "Operations"], "additionalProperties": false, "properties": {"SampledAt": {"type": "string", "format": "date-time"}, "Status": {"type": "string", "enum": ["idle", "online", "offline", "unavailable"]}, "Sessions": {"type": "array", "items": {"$ref": "#/components/schemas/MountStats"}}, "Operations": {"type": "array", "items": {"$ref": "#/components/schemas/RPCOperation"}, "nullable": true}}},
+      "VolumeOperations": {"type": "object", "description": "view=operations 返回指定卷的 RPC 指标。", "required": ["SampledAt", "Status", "Operations"], "additionalProperties": false, "properties": {"SampledAt": {"type": "string", "format": "date-time"}, "Status": {"type": "string", "enum": ["idle", "online", "offline", "unavailable"]}, "Operations": {"type": "array", "items": {"$ref": "#/components/schemas/RPCOperation"}, "nullable": true}}},
+      "MonitoringSessionPage": {"type": "object", "description": "view=sessions 按卷名和内部稳定标识排序。", "required": ["SampledAt", "Status", "Sessions", "Total", "Offset", "Unlinked"], "additionalProperties": false, "properties": {"SampledAt": {"type": "string", "format": "date-time"}, "Status": {"type": "string", "enum": ["idle", "online", "offline", "unavailable"]}, "Sessions": {"type": "array", "items": {"$ref": "#/components/schemas/MountStats"}}, "Total": {"type": "integer", "minimum": 0, "description": "匹配筛选条件的会话总数。"}, "Offset": {"type": "integer", "minimum": 0}, "Unlinked": {"type": "integer", "minimum": 0, "description": "按 SID 查询时，卷内尚未关联到原生 SID 的 RPC 会话数。其余查询返回 0。"}}},
       "ClientArtifact": {"type": "object", "properties": {"OS": {"type": "string"}, "Arch": {"type": "string"}, "Size": {"type": "integer", "format": "int64"}, "Filename": {"type": "string"}, "Version": {"type": "string"}, "SHA256": {"type": "string"}}},
       "Guide": {
         "type": "object",

@@ -426,3 +426,50 @@ func TestDJFSMountTimedOutReads(t *testing.T) {
 	})
 	requests.Wait()
 }
+
+type blockingOpenPool struct {
+	serverTestPool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *blockingOpenPool) newMeta(ctx context.Context, addr string, conf *Config) (Meta, error) {
+	p.entered <- struct{}{}
+	select {
+	case <-p.release:
+		return p.serverTestPool.newMeta(ctx, addr, conf)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestDJFSMountAdmission(t *testing.T) {
+	s := NewMountServer(t.Context(), 1)
+	p := &blockingOpenPool{entered: make(chan struct{}, 2), release: make(chan struct{})}
+	s.pool = p
+	defer s.Close()
+	done := make(chan int, 1)
+	query := []byte(`{"MetaURL":"postgres://db/volume","Name":"volume"}`)
+	go func() { done <- serverRequest(s, "POST", "/settings", "", query).Code }()
+	select {
+	case <-p.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first settings request did not reach the database")
+	}
+	req := httptest.NewRequest("POST", "/settings", bytes.NewReader(query))
+	ctx, cancel := context.WithTimeout(req.Context(), 50*time.Millisecond)
+	defer cancel()
+	req = req.WithContext(context.WithValue(ctx, http.LocalAddrContextKey, &net.UnixAddr{Net: "unix"}))
+	out := httptest.NewRecorder()
+	s.ServeHTTP(out, req)
+	if out.Code != http.StatusServiceUnavailable || len(p.entered) != 0 {
+		t.Fatalf("canceled request entered the database: HTTP %d, entries %d", out.Code, len(p.entered))
+	}
+	close(p.release)
+	if status := <-done; status != http.StatusOK {
+		t.Fatalf("first settings response: %d", status)
+	}
+	if status := serverRequest(s, "POST", "/settings", "", query).Code; status != http.StatusOK {
+		t.Fatalf("admission after release: %d", status)
+	}
+}

@@ -37,6 +37,7 @@ type rpcMeta struct {
 	startMu             sync.Mutex
 	started             bool
 	recorded            bool
+	closing             atomic.Bool
 	shutdown            sync.Once
 	shutdownErr         error
 	mu                  sync.Mutex
@@ -470,6 +471,7 @@ func (m *rpcMeta) FlushSession() {
 func (m *rpcMeta) CloseSession() error { return m.Shutdown() }
 func (m *rpcMeta) Shutdown() error {
 	m.shutdown.Do(func() {
+		m.closing.Store(true)
 		ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
 		var ok bool

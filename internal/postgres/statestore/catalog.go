@@ -12,10 +12,12 @@ import (
 type Connection struct {
 	Profile     filesystem.Profile
 	Secret      []byte
-	Initialized bool `json:",omitempty"`
+	VolumeUUID  string `json:",omitempty"`
+	Initialized bool   `json:",omitempty"`
 }
 
 type Catalog struct {
+	Destroys        map[string]DestroyIntent
 	MountTokens     map[string]MountTokenState
 	Connections     map[string]Connection
 	RetiredProfiles map[string]string
@@ -30,6 +32,10 @@ func (s *Store) Load(ctx context.Context) (Catalog, error) {
 		return c, err
 	}
 	c.MountTokens = tokens
+	c.Destroys, err = s.loadDestroys(ctx)
+	if err != nil {
+		return c, err
+	}
 	rows, err := s.conn.Query(ctx, "SELECT name, connection, retired_endpoint FROM "+s.table)
 	if err != nil {
 		return c, err
@@ -64,12 +70,17 @@ func (s *Store) Register(ctx context.Context, c Connection) error {
 func (s *Store) Unregister(ctx context.Context, name, retiredEndpoint string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if retiredEndpoint == "" {
-		_, err := s.conn.Exec(ctx, "DELETE FROM "+s.table+" WHERE name=$1", name)
+	return pgx.BeginFunc(ctx, s.conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM "+s.destroys+" WHERE name=$1", name); err != nil {
+			return err
+		}
+		if retiredEndpoint == "" {
+			_, err := tx.Exec(ctx, "DELETE FROM "+s.table+" WHERE name=$1", name)
+			return err
+		}
+		_, err := tx.Exec(ctx, "INSERT INTO "+s.table+" (name, retired_endpoint) VALUES ($1,$2) ON CONFLICT (name) DO UPDATE SET connection=NULL, retired_endpoint=EXCLUDED.retired_endpoint", name, retiredEndpoint)
 		return err
-	}
-	_, err := s.conn.Exec(ctx, "INSERT INTO "+s.table+" (name, retired_endpoint) VALUES ($1,$2) ON CONFLICT (name) DO UPDATE SET connection=NULL, retired_endpoint=EXCLUDED.retired_endpoint", name, retiredEndpoint)
-	return err
+	})
 }
 
 const columns = " (name text PRIMARY KEY, connection jsonb, retired_endpoint text, CHECK ((connection IS NULL) <> (retired_endpoint IS NULL)))"

@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = os.environ.get("JUICEFS_CLI", str(ROOT / "bin" / "juicefs"))
+CLI = os.getenv("DJFS_CLI") or os.getenv("JUICEFS_CLI") or str(ROOT / "bin" / "djfs")
 BIN = os.environ.get("JUICEFS_CONSOLE_BIN", str(ROOT / "bin" / "juicefs-console"))
 
 class API:
@@ -144,10 +144,36 @@ def smoke():
                 proc.wait(timeout=15)
                 proc = subprocess.Popen(args,env=pgenv)
                 wait_ready()
-            if os.environ.get("JUICEFS_BROWSER_SMOKE") == "1":
+            browser_suite = os.environ.get("JUICEFS_BROWSER_SMOKE")
+            if browser_suite in ("1", "review"):
                 fixture = {"origin":"http://"+addr,"username":"owner","password":admin_password,
                            "volume":a,"meta":meta,"metaPassword":password}
-                subprocess.run(["node", ROOT/"frontend/tests/browser.mjs"], input=json.dumps(fixture),
+                script = "browser.mjs"
+                if browser_suite == "review":
+                    script = "ui-review.mjs"
+                    admin.call("session", {"Name": "owner", "Password": admin_password})
+                    admin.wait(admin.call("volumes", dict(conn, Mode="attach"), 201))
+                    features = f"volumes/{a}/features"
+                    minimum = admin.call(features)["MinClientVersion"]
+                    downgrade = subprocess.run([CLI, "config", "--yes", "--min-client-version", "0.0.0", meta],
+                                               env=pgenv, capture_output=True, text=True, timeout=15)
+                    assert downgrade.returncode != 0
+                    assert f"cannot lower min-client-version from {minimum} to 0.0.0" in downgrade.stderr
+                    assert admin.call(features)["MinClientVersion"] == minimum
+                    print("PASS djfs rejected a lower minimum client version and preserved the PostgreSQL volume setting", flush=True)
+                    # Keep Console available while a separate registered volume loses its database.
+                    psql = [pgdir / "psql", "-X", "-v", "ON_ERROR_STOP=1", "-h", d,
+                            "-p", str(pgport), "-U", "tester", "-d", "postgres", "-c"]
+                    subprocess.run([*psql, "CREATE DATABASE ui_unavailable"], check=True)
+                    unavailable = meta.replace("/postgres?", "/ui_unavailable?")
+                    subprocess.run([CLI, "format", "--storage", "file", "--bucket", str(root/"offline-objects"),
+                                    unavailable, "ui-unavailable"], env=pgenv, check=True)
+                    admin.wait(admin.call("volumes", dict(conn, Mode="attach", Name="ui-unavailable",
+                                                         MetaURL=unavailable), 201))
+                    subprocess.run([*psql, "ALTER DATABASE ui_unavailable ALLOW_CONNECTIONS false"], check=True)
+                    subprocess.run([*psql, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                                           "WHERE datname='ui_unavailable'"], check=True)
+                subprocess.run(["node", ROOT/"frontend/tests"/script], input=json.dumps(fixture),
                                text=True, check=True)
                 return
             admin.call("session", {"Name":"admin","Password":admin_password}, 401)
@@ -241,7 +267,10 @@ def smoke():
             else:
                 job = admin.call("volumes", dict(conn, Mode="attach"), 201)
                 assert admin.call("jobs/" + job["id"])["State"] == "succeeded"
-            admin.call(f"volumes/{a}/connection", {k:v for k,v in conn.items() if k != "Name"}, method="PUT")
+            update = {"Tenant": conn["Tenant"], "MetaURL": meta}
+            admin.call(f"volumes/{a}/connection", update, method="PUT")
+            admin.call(f"volumes/{a}/connection", dict(update, Password="incorrect"), code=400, method="PUT")
+            admin.call(f"volumes/{a}/connection", dict(update, ClearPassword=True), code=400, method="PUT")
             def view(path): return admin.call("volumes/"+a+"/"+path)
             guide_route = "volumes/"+a+"/mount-guide"
             API("http://"+addr).call(guide_route, code=401)
@@ -325,12 +354,15 @@ def smoke():
             before_jobs = registration_rows()
             for op in ("fsck","gc","backup"):
                 result=admin.operation(a,op)
+            assert result["BackupStorage"] == "file"
             backup=result["ID"]
             artifact = f"jobs/{backup}/artifact"
             obj=json.loads(gzip.decompress(admin.call(artifact)))
             assert obj["Setting"]["Name"]==a
             admin.operation(a,"verify-backup",BackupID=backup)
-            binary=admin.operation(a,"backup",BackupFormat="binary")["ID"]
+            binary_job=admin.operation(a,"backup",BackupFormat="binary")
+            assert binary_job["BackupStorage"] == "file"
+            binary=binary_job["ID"]
             admin.operation(a,"verify-backup",BackupID=binary)
             scoped=admin.operation(a,"backup",Path="/shared",SkipTrash=True)["ID"]
             assert json.loads(gzip.decompress(admin.call(f"jobs/{scoped}/artifact")))["Setting"]["Name"]==a

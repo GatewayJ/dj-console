@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,22 @@ import (
 	"juicefs-console/internal/jfsclient"
 	"juicefs-console/internal/postgres/statestore"
 )
+
+func TestDownloadableClientBuild(t *testing.T) {
+	for _, tc := range []struct{ path, platform, filename string }{
+		{"github.com/juicedata/juicefs/cmd/djfs", "linux", "djfs"},
+		{"github.com/juicedata/juicefs/cmd/djfs", "windows", "djfs.exe"},
+		{"github.com/juicedata/juicefs", "linux", ""},
+	} {
+		build := debug.BuildInfo{Path: tc.path, Settings: []debug.BuildSetting{
+			{Key: "GOOS", Value: tc.platform}, {Key: "GOARCH", Value: "amd64"},
+		}}
+		artifact, ok := identifyClientBinary(&build, 1024)
+		if ok != (tc.filename != "") || artifact.Filename != tc.filename {
+			t.Errorf("download %s on %s: filename=%q accepted=%t", tc.path, tc.platform, artifact.Filename, ok)
+		}
+	}
+}
 
 func TestMonitoringAdminAccess(t *testing.T) {
 	key := sha256.Sum256([]byte("admin"))
@@ -53,7 +70,7 @@ func TestMonitoringAdminAccess(t *testing.T) {
 			t.Fatalf("unexpected service state: %#v", data)
 		}
 	}
-	file := filepath.Join(t.TempDir(), "juicefs")
+	file := filepath.Join(t.TempDir(), "djfs")
 	if err := os.WriteFile(file, []byte("#!/bin/sh\necho private-credential\n"), 0700); err != nil {
 		t.Fatal(err)
 	}

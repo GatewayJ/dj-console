@@ -23,10 +23,11 @@ type Config struct {
 	KeyFile  string `json:"key_file"`
 }
 type Store struct {
-	mu     sync.Mutex
-	conn   *pgx.Conn
-	table  string
-	tokens string
+	mu       sync.Mutex
+	conn     *pgx.Conn
+	table    string
+	tokens   string
+	destroys string
 }
 
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
@@ -46,7 +47,7 @@ func Open(ctx context.Context, c Config) (*Store, error) {
 	}
 	schema := pgx.Identifier{c.Schema}.Sanitize()
 	tab := pgx.Identifier{c.Schema, c.Table}.Sanitize()
-	s := &Store{conn: conn, table: tab, tokens: tokenTable(c)}
+	s := &Store{conn: conn, table: tab, tokens: tokenTable(c), destroys: destroyTable(c)}
 	var got bool
 	e = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtextextended($1,0))", "juicefs-console-store:"+tab).Scan(&got)
 	if e != nil || !got {
@@ -62,6 +63,9 @@ func Open(ctx context.Context, c Config) (*Store, error) {
 			return errors.New("state_store 需要当前账号独占的 schema")
 		}
 		if err := s.prepareTable(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "CREATE TABLE IF NOT EXISTS "+s.destroys+" (name text PRIMARY KEY, intent jsonb NOT NULL)"); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, "CREATE TABLE IF NOT EXISTS "+s.tokens+" (binding text PRIMARY KEY, generation text NOT NULL CHECK(generation <> ''), revoked boolean NOT NULL)")

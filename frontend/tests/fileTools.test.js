@@ -26,10 +26,22 @@ test("file tools preserve byte positions, Unicode text, binary and empty attribu
 test("terminal commands retain each argument as one word", () => {
   assert.equal(
     shellCommand("info", ["/my path/a'b"], false),
-    `juicefs info '/my path/a'"'"'b'`,
+    `djfs info '/my path/a'"'"'b'`,
   );
   assert.equal(
     shellCommand("info", ["C:\\my path\\a'b"], true),
-    `juicefs.exe info 'C:\\my path\\a''b'`,
+    `djfs.exe info 'C:\\my path\\a''b'`,
   );
+});
+
+test("file operations enforce the SDK limits for each numeric field and data encoding", () => {
+  assert.throws(() => optionsFor("tree-summary",{Depth:256, Entries:20}));
+  assert.deepEqual(optionsFor("tree-summary",{Depth:255, Entries:0}),{Depth:255, Entries:0});
+  assert.throws(() => optionsFor("sdk-cache-check",{Threads:256}));
+  assert.throws(() => optionsFor("lchown",{UID:4294967295, GID:0}));
+  for (const Length of [0,8193]) assert.throws(() => optionsFor("range-read",{Offset:0, Length}));
+  assert.deepEqual(optionsFor("range-read",{Offset:0, Length:8192}),{Offset:0, Length:8192});
+  assert.deepEqual(optionsFor("truncate",{Length:0}),{Length:0});
+  assert.throws(() => optionsFor("append",{Encoding:"base64", Data:Buffer.alloc(8193).toString("base64")}));
+  assert.deepEqual(optionsFor("append",{Encoding:"base64", Data:"YQ"}),{Data:"YQ=="});
 });

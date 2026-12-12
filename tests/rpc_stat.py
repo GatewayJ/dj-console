@@ -18,7 +18,7 @@ import time
 
 from rpc_benchmark import OPTIONS, rpc_environment, statistics
 from rpc_mount import CLI, docker_client, mount_client, mount_fixture, port
-from rpc_restart import ConsoleProcess
+from rpc_restart import ConsoleProcess, previous_cli
 from rpc_network import ReadTraffic, check_network_args, namespace, network_args
 
 
@@ -83,7 +83,7 @@ def compare(args, db, previous, current, cert, tokenfile, env):
         root = Path(temp)
         mounts = {
             "postgres": mount_client(root, cleanup, args.upstream, db, env, "postgres", OPTIONS),
-            "before": mount_client(root, cleanup, args.previous / "juicefs", previous, rpc_env, "before", OPTIONS),
+            "before": mount_client(root, cleanup, previous_cli(args.previous), previous, rpc_env, "before", OPTIONS),
             "after": mount_client(root, cleanup, CLI, current, rpc_env, "after", OPTIONS),
         }
         if args.cross_version:
@@ -189,7 +189,7 @@ def main():
     network_args(parser)
     parser.add_argument("--check-visibility", action="store_true", help="test direct mutations before timing (Linux root client)")
     parser.add_argument("--entries", type=int, default=100, help="files in each listdir directory")
-    parser.add_argument("--previous", type=Path, required=True, help="directory with previous juicefs and juicefs-console")
+    parser.add_argument("--previous", type=Path, required=True, help="directory with the previous CLI and juicefs-console")
     parser.add_argument("--cycles", type=int, default=3, help="complete cycles of all six possible mount orders")
     parser.add_argument("--count", type=int, default=100, help="calls per worker in each order")
     parser.add_argument("--workers", type=int, default=1, help="concurrent callers per mount, one path per caller")
@@ -199,7 +199,7 @@ def main():
         parser.error("positive cycles, count, workers, entries, and JUICEFS_UPSTREAM_CLI are required")
     args.upstream = Path(os.environ["JUICEFS_UPSTREAM_CLI"]).resolve(strict=True)
     args.previous = args.previous.resolve(strict=True)
-    if any(a.samefile(b) for a, b in itertools.combinations((args.upstream, args.previous / "juicefs", CLI), 2)):
+    if any(a.samefile(b) for a, b in itertools.combinations((args.upstream, previous_cli(args.previous), CLI), 2)):
         parser.error("provide three separate CLI binaries")
     if args.client:
         print(json.dumps(compare(args, *args.client, "/ca.pem", "/volume.token", os.environ)))
@@ -227,7 +227,7 @@ def main():
             if image:
                 options = [
                     "-v", f"{args.upstream}:/upstream:ro", "-e", "JUICEFS_UPSTREAM_CLI=/upstream",
-                    "-v", f"{old.cli}:/previous/juicefs:ro", "-v", f"{f.cert}:/ca.pem:ro",
+                    "-v", f"{old.cli}:/previous/{old.cli.name}:ro", "-v", f"{f.cert}:/ca.pem:ro",
                     "-v", f"{f.tokenfile}:/volume.token:ro", "-e", "META_PASSWORD",
                     "-e", "AWS_ACCESS_KEY_ID", "-e", "AWS_SECRET_ACCESS_KEY",
                 ]

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"syscall"
 	"time"
@@ -29,6 +30,10 @@ var ErrMetadataOffline = errors.New("metadata server is offline")
 // Snapshot bypasses the automatic launcher. Viewing an idle installation
 // must neither start a Metadata Server nor prolong its idle timeout.
 func (m *MetadataClient) Snapshot(ctx context.Context) (MetadataSnapshot, error) {
+	return m.SnapshotView(ctx, nil)
+}
+
+func (m *MetadataClient) SnapshotView(ctx context.Context, query url.Values) (MetadataSnapshot, error) {
 	if m == nil || m.Socket == "" {
 		return MetadataSnapshot{}, ErrMetadataOffline
 	}
@@ -41,6 +46,7 @@ func (m *MetadataClient) Snapshot(ctx context.Context) (MetadataSnapshot, error)
 	if err != nil {
 		return MetadataSnapshot{}, err
 	}
+	req.URL.RawQuery = query.Encode()
 	res, err := transport.RoundTrip(req)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
